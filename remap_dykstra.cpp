@@ -200,8 +200,8 @@ void Dykstra::Mult(const Vector &x0, Vector &projected_x) const
 
          // Store previous
          psi_prev = psi;
-         MapLatent(psi, projected_x); // update x
          psi += qi;
+         MapLatent(psi, projected_x); // linearize at x(psi + q_i)
          // apply a few iteration of tangential projection
          for (int j=0; j<6; j++)
          {
@@ -236,15 +236,15 @@ void Dykstra::Mult(const Vector &x0, Vector &projected_x) const
       if (use_aa)
       {
          con_res_plain = con_res;
-         const real_t plain_norm = con_res.Normlinf();
+         const real_t plain_norm = std::max(con_res.Normlinf(),
+                                            SumViolation(projected_x));
          aa_pack(aa_g);
          acc.Step(aa_w, aa_g, aa_cand);
          aa_unpack(aa_cand);
          // AA mixes psi linearly, which does NOT preserve the nonlinear
          // sum-to-one manifold (a sum of sigmoids). Re-project the candidate
          // back onto sum_k eta_k = 1 so an accepted step stays a physical
-         // partition of unity; sum-to-one is not part of con_res, so the
-         // safeguard below would not otherwise catch its violation.
+         // partition of unity. The safeguard counts its violation too.
          if (enforce_sum_to_one)
          {
             Vector qzero(N); qzero = 0.0;
@@ -253,7 +253,8 @@ void Dykstra::Mult(const Vector &x0, Vector &projected_x) const
          MapLatent(psi, projected_x);
          problem->EvalConstraints(X, con_res);
          con_res -= target;
-         const real_t cand_norm = con_res.Normlinf();
+         const real_t cand_norm = std::max(con_res.Normlinf(),
+                                           SumViolation(projected_x));
          if (!anderson_safeguard || cand_norm < plain_norm)
          {
             aa_accepted = true;
@@ -295,6 +296,21 @@ void Dykstra::Mult(const Vector &x0, Vector &projected_x) const
       }
    }
 }
+real_t Dykstra::SumViolation(const Vector &x) const
+{
+   real_t v = 0.0;
+   for (int i=0; i<sum_to_one_block_size; i++)
+   {
+      real_t s = -1.0;
+      for (int k=0; k<sum_to_one_idx_start.Size(); k++)
+      {
+         s += x[sum_to_one_idx_start[k] + i];
+      }
+      v = std::max(v, std::abs(s));
+   }
+   return allreduce(comm, v, MPI_MAX);
+}
+
 void Dykstra::ProjectSumToOne(Vector &psi, Vector &qi) const
 {
    const int num_materials = sum_to_one_idx_start.Size();

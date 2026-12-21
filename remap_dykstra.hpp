@@ -109,6 +109,9 @@ public:
 private:
    // c_i(x) - target_i
 
+   // max |sum_k x_k - 1| over the sum-to-one fields; 0 without them
+   real_t SumViolation(const Vector &x) const;
+
    void ProjectSumToOne(Vector &psi, Vector &qi) const;
 
    void Project(Vector &psi, const Vector &grad, const real_t targ,

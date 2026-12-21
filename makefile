@@ -114,12 +114,12 @@ Ccc  = $(strip $(CC) $(CFLAGS) $(GL_OPTS))
 # API and are not built; see REMHOS_LEGACY_HIOP in remhos_gslib.cpp.
 SOURCE_FILES = remhos.cpp remhos_tools.cpp remhos_lo.cpp remhos_ho.cpp \
   remhos_fct.cpp remhos_mono.cpp remhos_sync.cpp remhos_gslib.cpp remhos_lvpp.cpp remap.cpp remap_dykstra.cpp \
-	polyclip.cpp legendre.cpp
+	polyclip.cpp
 OBJECT_FILES1 = $(SOURCE_FILES:.cpp=.o)
 OBJECT_FILES = $(OBJECT_FILES1:.c=.o)
 HEADER_FILES = remhos_tools.hpp remhos_lo.hpp remhos_ho.hpp remhos_fct.hpp \
   remhos_mono.hpp remhos_sync.hpp remhos_gslib.hpp remhos_lvpp.hpp remap.hpp remap_response.hpp remap_dykstra.hpp \
-	polyclip.hpp legendre.hpp
+	polyclip.hpp
 
 # Targets
 

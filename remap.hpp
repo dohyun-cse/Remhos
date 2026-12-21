@@ -2,8 +2,6 @@
 #define MFEM_REMAP_HPP
 
 #include "mfem.hpp"
-#include "general/forall.hpp"
-#include "miniapps/autodiff/admfem.hpp"
 
 namespace mfem
 {
@@ -153,284 +151,6 @@ inline void QF2VecQF(const QuadratureFunction &qf,
 }
 
 
-
-// // A matrix operator that represents a collection of vectors as column of a matrix.
-// // For parallel use, each processor owns a part of each column vector.
-// // That is, each processor owns rows of the matrix.
-// // Returned vectors will be distributed when Mult() is called.
-// // Returned vectors will be synchronized when MultTranspose() is called
-// class ColArrayMatrix : public Operator
-// {
-// private:
-//    std::vector<const real_t*> cols;
-//    mutable Vector col; // column view
-// public:
-//    ColArrayMatrix(const std::vector<Vector*> &cols)
-//       : Operator(cols[0]->Size(), cols.size()), parallel(false)
-//    {
-//       for (const auto &col : cols) { this->cols.push_back(col->GetData()); }
-//    }
-//
-//    ColArrayMatrix(const std::vector<std::unique_ptr<Vector>> &cols)
-//       : Operator(cols[0]->Size(), cols.size()), parallel(false)
-//    {
-//       for (const auto &col : cols) { this->cols.push_back(col->GetData()); }
-//    }
-//
-//    ColArrayMatrix(const std::vector<Vector> &cols)
-//       : Operator(cols.size(), cols[0].Size()), parallel(false)
-//    {
-//       for (const auto &col : cols) { this->cols.push_back(col.GetData()); }
-//    }
-//
-//    ColArrayMatrix(const DenseMatrix &mat)
-//       : Operator(mat.Height(), mat.Width()), parallel(false)
-//    {
-//       for (int i=0; i<mat.Width(); i++) { cols.push_back(mat.GetColumn(i)); }
-//    }
-//
-//    // return the i-th column vector
-//    const Vector &GetColumn(int i) const
-//    {
-//       col.SetDataAndSize(const_cast<real_t*>(cols[i]), height);
-//       return col;
-//    }
-//    // return the i-th column vector
-//    const Vector &operator[](int i) const { return GetColumn(i); }
-//
-//    void Mult(const Vector &x, Vector &y) const override
-//    {
-//       y.SetSize(height);
-//       y = 0.0;
-//       for (int i=0; i<width; i++)
-//       {
-//          col.SetDataAndSize(const_cast<real_t*>(cols[i]), height);
-//          y.Add(x[i], col);
-//       }
-//    }
-//
-//    void MultTranspose(const Vector &x, Vector &y) const override
-//    {
-//       y.SetSize(width);
-//       y = 0.0; // clear output vector
-//       for (int i=0; i<width; i++)
-//       {
-//          col.SetDataAndSize(const_cast<real_t*>(cols[i]), height);
-//          y[i] += x * col;
-//       }
-// #ifdef MFEM_USE_MPI
-//       if (IsParallel())
-//       {
-//          MPI_Allreduce(MPI_IN_PLACE, y.GetData(), width,
-//                        MPITypeMap<real_t>::mpi_type, MPI_SUM, GetComm());
-//       }
-// #endif
-//    }
-//
-//    // parallel support
-// public:
-//    bool IsParallel() const { return parallel; }
-// #ifdef MFEM_USE_MPI
-//    void SetComm(MPI_Comm comm) { parallel = true; this->comm = comm; }
-//    MPI_Comm GetComm() const { return comm; }
-// #endif
-//
-// protected:
-//    bool parallel = false;
-// #ifdef MFEM_USE_MPI
-//    MPI_Comm comm;
-// #endif
-// };
-//
-// // Solve rank-k perturbed linear system, (A + c UV^T)x = b
-// // using the Woodbury formula:
-// // (A + c UV^T)^{-1} = A^{-1} - c A^{-1}U(I_k + c V^TA^{-1}U)^{-1}V^TA^{-1}
-// //
-// // We solve Ay = z for k + 1 times and K w = t for 1 time.
-// // We allocate O(m*k + k^2) memory for the algorithm.
-// //
-// // input:
-// //    Ainv - inverse of the operator A (m x m)
-// //    V, U - matrices of size (m, k)
-// //    b - right-hand side vector of size (m)
-// // output:
-// //    x - solution vector of size (m), does not need to be initialized
-// template <typename T>
-// inline void Woodbury(MPI_Comm comm, const Operator &Ainv, const real_t c,
-//                      const std::vector<T> &Uptr,
-//                      const std::vector<T> &Vptr,
-//                      const Vector &b, Vector &x)
-// {
-//    int rank;
-//    MPI_Comm_rank(comm, &rank);
-//    // Convert pointers to raw pointers
-//    std::vector<Vector*> U = ToRawPtrVector(Uptr);
-//    std::vector<Vector*> V = ToRawPtrVector(Vptr);
-//    MFEM_VERIFY(Ainv.Height() == Ainv.Width(),
-//                "Ainv must be a square operator");
-//    MFEM_VERIFY(V.size() == U.size(),
-//                "V and U must have the same number of columns");
-//    for (int i=0; i<V.size(); i++)
-//    {
-//       MFEM_VERIFY(V[i]->Size() == Ainv.Height(),
-//                   "V columns must have the same size as Ainv height");
-//       MFEM_VERIFY(U[i]->Size() == Ainv.Height(),
-//                   "U columns must have the same size as Ainv height");
-//    }
-//    MFEM_VERIFY(b.Size() == Ainv.Height(),
-//                "b (" << b.Size() << ") must have the same size as Ainv (" << Ainv.Height() <<
-//                ") height");
-//
-//    const int m = Ainv.Height();
-//    const int k = V.size();
-//    x.SetSize(b.Size());
-//
-//    // 1. Solve Ay = b
-//    Vector y(b); // y = Ainv * b
-//    Ainv.Mult(b, y);
-//
-//    // 2. Solve AZ = U
-//    std::vector<Vector> Z;
-//    for (int i=0; i<k; i++)
-//    {
-//       Z.emplace_back(m);
-//       MPI_Barrier(comm);
-//       Ainv.Mult(*U[i], Z[i]);
-//       Z[i] *= c;
-//    }
-//
-//    // 3. Compute K = I + V^T * Z
-//    DenseMatrix K(k); // K = I + V^T * Z
-//    if (rank == 0) { K.Diag(1.0, k); }
-//    else { K = 0.0; }
-//    // 4. Solve K w = V^T * y
-//    Vector Vt_y(k);
-//    for (int i=0; i<k; i++)
-//    {
-//       for (int j=0; j<k; j++)
-//       {
-//          K(i,j) += *V[i]*Z[j];
-//       }
-//       Vt_y[i] = *V[i]*y;
-//    }
-//    MPI_Allreduce(MPI_IN_PLACE, K.GetData(), k*k, MPITypeMap<real_t>::mpi_type,
-//                  MPI_SUM, comm);
-//    MPI_Allreduce(MPI_IN_PLACE, Vt_y.GetData(), k, MPITypeMap<real_t>::mpi_type,
-//                  MPI_SUM, comm);
-//    Vector w(k);
-//    DenseMatrixInverse Kinv(K);
-//    Kinv.Factor();
-//    Kinv.Mult(Vt_y, w);
-//
-//    // 5. Compute x = y - Z * w
-//    x = y;
-//    for (int i=0; i<k; i++)
-//    {
-//       x.Add(-w[i], Z[i]);
-//    }
-// }
-// inline void Woodbury(MPI_Comm comm, const Operator &Ainv, const real_t c,
-//                      const DenseMatrix &U,
-//                      const DenseMatrix &V,
-//                      const Vector &b, Vector &x)
-// {
-//    std::vector<std::unique_ptr<Vector>> Uptr(U.Width());
-//    std::vector<std::unique_ptr<Vector>> Vptr(V.Width());
-//    for (int i=0; i<U.Width(); i++)
-//    {
-//       Uptr[i] = std::make_unique<Vector>(const_cast<real_t*>(U.GetColumn(i)),
-//                                          U.Height());
-//       Vptr[i] = std::make_unique<Vector>(const_cast<real_t*>(V.GetColumn(i)),
-//                                          V.Height());
-//    }
-//    Woodbury(comm, Ainv, c, Uptr, Vptr, b, x);
-// }
-//
-// template <typename T>
-// inline void Woodbury(const Operator &Ainv, const real_t c,
-//                      const std::vector<T> &Uptr,
-//                      const std::vector<T> &Vptr,
-//                      const Vector &b, Vector &x)
-// {
-//    // Convert pointers to raw pointers
-//    std::vector<Vector*> V = ToRawPtrVector(Vptr);
-//    std::vector<Vector*> U = ToRawPtrVector(Uptr);
-//
-//    MFEM_ASSERT(Ainv.Height() == Ainv.Width(),
-//                "Ainv must be a square operator");
-//    MFEM_ASSERT(V.size() == U.size(),
-//                "V and U must have the same number of columns");
-//    for (int i=0; i<V.size(); i++)
-//    {
-//       MFEM_ASSERT(V[i]->Size() == Ainv.Height(),
-//                   "V columns must have the same size as Ainv height");
-//       MFEM_ASSERT(U[i]->Size() == Ainv.Height(),
-//                   "U columns must have the same size as Ainv height");
-//    }
-//    MFEM_ASSERT(b.Size() == Ainv.Height(),
-//                "b must have the same size as Ainv height");
-//
-//    const int m = Ainv.Height();
-//    const int k = V.size();
-//    x.SetSize(b.Size());
-//
-//    // 1. Solve Ay = b
-//    Vector y(m); // y = Ainv * b
-//    Ainv.Mult(b, y);
-//
-//    // 2. Solve AZ = U
-//    std::vector<Vector> Z;
-//    for (int i=0; i<k; i++)
-//    {
-//       Z.emplace_back(m);
-//       Ainv.Mult(*U[i], Z[i]);
-//       Z[i] *= c;
-//    }
-//
-//    // 3. Compute K = I + V^T * Z
-//    DenseMatrix K; // K = I + V^T * Z
-//    // 4. Solve K w = V^T * y
-//    Vector Vt_y(k);
-//    K.Diag(1.0, k);
-//    for (int i=0; i<k; i++)
-//    {
-//       for (int j=0; j<k; j++)
-//       {
-//          K(i,j) += *V[i]*Z[j];
-//       }
-//       Vt_y[i] = *V[i]*y;
-//    }
-//
-//    DenseMatrixInverse Kinv(K);
-//    Vector w(k); // w = K^{-1} * V^T * y
-//    Kinv.Factor();
-//    Kinv.Mult(Vt_y, w);
-//
-//    // 5. Compute x = y - Z * w
-//    x = y;
-//    for (int i=0; i<k; i++)
-//    {
-//       x.Add(-w[i], Z[i]);
-//    }
-// }
-// inline void Woodbury(const Operator &Ainv, const real_t c,
-//                      const DenseMatrix &U,
-//                      const DenseMatrix &V,
-//                      const Vector &b, Vector &x)
-// {
-//    std::vector<std::unique_ptr<Vector>> Uptr(U.Width());
-//    std::vector<std::unique_ptr<Vector>> Vptr(V.Width());
-//    for (int i=0; i<U.Width(); i++)
-//    {
-//       Uptr[i] = std::make_unique<Vector>(const_cast<real_t*>(U.GetColumn(i)),
-//                                          U.Height());
-//       Vptr[i] = std::make_unique<Vector>(const_cast<real_t*>(V.GetColumn(i)),
-//                                          V.Height());
-//    }
-//    Woodbury(Ainv, c, Uptr, Vptr, b, x);
-// }
-
-
 class MassOperator : public Operator
 {
 private:
@@ -465,6 +185,9 @@ public:
    Operator &GetGradient(const Vector &x) const override
    { return *M; }
 
+   // M^{-1}
+   const Operator &GetInverse() const { return *M_inv; }
+
    // z = M*(x-y)
    virtual void MultDiff(const Vector &x, const Vector &y, Vector &z) const;
 
@@ -481,67 +204,85 @@ public:
    }
 };
 
-class MultiMassOperator : public MassOperator
+
+namespace remap
 {
-private:
-   Array<MassOperator*> mass;
-   Array<int> offsets;
-   mutable std::unique_ptr<BlockOperator> M;
-public:
-   MultiMassOperator(): MassOperator(), offsets{0} {}
-   void Append(MassOperator &m);
+/// @brief A collection of conservative quantities that are considered in remap problems.
 
-   // y = M*x
-   void Mult(const Vector &x, Vector &y) const override;
+/// @brief int eta dx
+inline real_t volume_f(const Vector &u) { return u[0]; }
+inline void volume_df(const Vector &u, Vector &grad_u)
+{
+   grad_u.SetSize(u.Size()); grad_u = 0.0;
+   grad_u[0] = 1.0;
+}
 
-   // y = M^{-1}*x
-   void Riesz(const Vector &x, Vector &y) const override;
+/// @brief int eta * rho dx
+inline real_t mass_f(const Vector &u) { return u[0]*u[1]; }
+inline void mass_df(const Vector &u, Vector &grad_u)
+{
+   grad_u.SetSize(u.Size()); grad_u = 0.0;
+   grad_u[0] = u[1];
+   grad_u[1] = u[0];
+}
 
-   // M
-   Operator &GetGradient(const Vector &x) const override;
+/// @brief int eta * rho * e dx
+inline real_t potential_f(const Vector &u) { return u[0]*u[1]*u[2]; }
+inline void potential_df(const Vector &u, Vector &grad_u)
+{
+   grad_u.SetSize(u.Size()); grad_u = 0.0;
+   grad_u[0] = u[1]*u[2];
+   grad_u[1] = u[0]*u[2];
+   grad_u[2] = u[0]*u[1];
 
-   // z = M*(x-y)
-   void MultDiff(const Vector &x, const Vector &y, Vector &z) const override;
+}
 
-   // y^T*M*x
-   real_t InnerProduct(const Vector &x, const Vector &y) const override;
-
-   // ||(x-y)||_M^2 = sqrt((x-y)^T*M*(x-y))^2
-   real_t DistanceSquaredTo(const Vector &x, const Vector &y) const override;
-
-   // ||(x-y)||_M = sqrt((x-y)^T*M*(x-y))
-   real_t DistanceTo(const Vector &x, const Vector &y) const override
+/// @brief int eta * rho * e + 0.5 * eta * rho * |v|^2 dx
+inline real_t energy_f(const Vector &u)
+{
+   MFEM_ASSERT(u.Size() > 3,
+               "energy_f: Energy functional requires at least 4 components: [eta, rho, e, v1, v2, ...]");
+   real_t energy = u[2];
+   for (int i=3; i<u.Size(); i++) { energy += u[i]*u[i]*0.5; }
+   return u[0]*u[1]*energy;
+}
+inline void energy_df(const Vector &u, Vector &grad_u)
+{
+   MFEM_ASSERT(u.Size() > 3,
+               "energy_df: Energy functional requires at least 4 components: [eta, rho, e, v1, v2, ...]");
+   grad_u.SetSize(u.Size()); grad_u = 0.0;
+   real_t potential = u[2];
+   real_t kinetic_energy = 0.0;
+   for (int i=3; i<u.Size(); i++) { kinetic_energy += u[i]*u[i]*0.5; }
+   real_t energy = potential + kinetic_energy;
+   real_t mass = u[0]*u[1];
+   grad_u[0] = u[1]*energy;
+   grad_u[1] = u[0]*energy;
+   grad_u[2] = u[0]*u[1];
+   for (int i=3; i<u.Size(); i++)
    {
-      return std::sqrt(DistanceSquaredTo(x, y));
+      grad_u[i] = mass*u[i];
    }
-};
+}
 
-class MultiL2RieszMap : public Operator
+/// @brief int eta * rho * v[comp] dx
+inline real_t momentum_f(const Vector &u, const int comp)
 {
-private:
-   QuadratureSpace &qspace;
-   std::vector<ParFiniteElementSpace*> fespace;
-   Array<int> offsets;
-   const Array<int> space_idx;
-   const int num_vars;
+   MFEM_ASSERT(u.Size() > 3,
+               "momentum_f: Momentum functional requires at least 4 components: [eta, rho, e, v1, v2, ...]");
+   return u[0]*u[1]*u[3+comp];
+}
+inline void momentum_df(const Vector &u, Vector &grad_u, const int comp)
+{
+   MFEM_ASSERT(u.Size() > 3,
+               "momentum_df: Momentum functional requires at least 4 components: [eta, rho, e, v1, v2, ...]");
+   grad_u.SetSize(u.Size()); grad_u = 0.0;
+   grad_u[0] = u[1]*u[3+comp];
+   grad_u[1] = u[0]*u[3+comp];
+   grad_u[3+comp] = u[0]*u[1];
+}
 
-   std::vector<std::unique_ptr<HypreParMatrix>> mass;
-   std::vector<std::unique_ptr<HypreBoomerAMG>> mass_prec;
-   std::vector<std::unique_ptr<Operator>> projector;
-public:
-   MultiL2RieszMap(QuadratureSpace &qspace,
-                   std::vector<ParFiniteElementSpace*> fes,
-                   const Array<int> space_idx);
-
-   // From Dual to Primal (mass inverse)
-   void Mult(const Vector &x, Vector &y) const override;
-   // From Primal to Dual (mass)
-   void MultTranspose(const Vector &x, Vector &y) const override;
-   // return u^T M v
-   real_t InnerProduct(const Vector &x, const Vector &y) const;
-private:
-   mutable std::vector<Vector> aux;
-};
+} // namespace remap
 
 class MappedGridFunctionCoefficient : public GridFunctionCoefficient
 {

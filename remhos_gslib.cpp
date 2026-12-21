@@ -316,15 +316,19 @@ void InterpolationRemap::Remap(const ParGridFunction &u_init,
       prob.SetFieldBounds(0, u_final_min, u_final_max, false);
       prob.RegisterResponse(ResponseRole::Equality(mass_0), Array<int>({0}),
                             &vol_func);
-      Vector dummy;
-      QuadraticResponse obj(pmesh_final.GetComm(), mass.GetGradient(dummy));
+      QuadraticResponse obj(pmesh_final.GetComm(), mass);
       obj.SetShift(u_interpolated);
       prob.RegisterResponse(ResponseRole::Objective(), Array<int>({0}), &obj);
       prob.Finalize();
 
-      Dykstra projector(pmesh_final.GetComm(), mass, atol, max_iter);
+      BregmanDykstra projector(pmesh_final.GetComm(), 1);
+      projector.SetRiesz(0, &mass.GetInverse(), false);
       projector.SetAndersonAcceleration(anderson_window, anderson_beta);
       projector.SetOptimizationProblem(prob);
+      projector.SetAbsTol(atol);
+      projector.SetRelTol(0.0);
+      projector.SetMaxIter(max_iter);
+      projector.SetPrintLevel(1);
       projector.Mult(u_interpolated, u_final);
    }
 
@@ -497,15 +501,19 @@ void InterpolationRemap::Remap(const QuadratureFunction &u_init,
       prob.SetFieldBounds(0, u_min, u_max, false);
       prob.RegisterResponse(ResponseRole::Equality(mass_0), Array<int>({0}),
                             &vol_func);
-      Vector dummy;
-      QuadraticResponse obj(pmesh_final.GetComm(), mass.GetGradient(dummy));
+      QuadraticResponse obj(pmesh_final.GetComm(), mass);
       obj.SetShift(u_interpolated);
       prob.RegisterResponse(ResponseRole::Objective(), Array<int>({0}), &obj);
       prob.Finalize();
 
-      Dykstra projector(pmesh_final.GetComm(), mass, atol, max_iter);
+      BregmanDykstra projector(pmesh_final.GetComm(), 1);
+      projector.SetRiesz(0, &mass.GetInverse(), false);
       projector.SetAndersonAcceleration(anderson_window, anderson_beta);
       projector.SetOptimizationProblem(prob);
+      projector.SetAbsTol(atol);
+      projector.SetRelTol(0.0);
+      projector.SetMaxIter(max_iter);
+      projector.SetPrintLevel(1);
       projector.Mult(u_interpolated, u_final);
    }
 
@@ -670,15 +678,19 @@ void InterpolationRemap::Remap(std::function<real_t(const Vector &)> func,
       prob.SetFieldBounds(0, u_final_min, u_final_max, false);
       prob.RegisterResponse(ResponseRole::Equality(mass), Array<int>({0}),
                             &vol_func);
-      Vector dummy;
-      QuadraticResponse obj(pmesh_final.GetComm(), mass_op.GetGradient(dummy));
+      QuadraticResponse obj(pmesh_final.GetComm(), mass_op);
       obj.SetShift(u_interpolated);
       prob.RegisterResponse(ResponseRole::Objective(), Array<int>({0}), &obj);
       prob.Finalize();
 
-      Dykstra projector(pmesh_final.GetComm(), mass_op, atol, max_iter);
+      BregmanDykstra projector(pmesh_final.GetComm(), 1);
+      projector.SetRiesz(0, &mass_op.GetInverse(), false);
       projector.SetAndersonAcceleration(anderson_window, anderson_beta);
       projector.SetOptimizationProblem(prob);
+      projector.SetAbsTol(atol);
+      projector.SetRelTol(0.0);
+      projector.SetMaxIter(max_iter);
+      projector.SetPrintLevel(1);
       projector.Mult(u_interpolated, u_final);
    }
    else { MFEM_ABORT("Optimization type not implemented"); }
@@ -1568,11 +1580,6 @@ void InterpolationRemap::RemapHydro(const Vector &ind_rho_e_v_0,
 
       MassOperator mass_q(qspace_final),
                    mass_h1(pfes_v_scalar_final);
-      MultiMassOperator mass;
-      mass.Append(mass_q);
-      mass.Append(mass_q);
-      mass.Append(mass_q);
-      if (remap_v) { for (int i=0; i<dim; i++) { mass.Append(mass_h1); } }
 
       // min 0.5 || u - u_initial ||^2 subject to the conservation laws.
       OptimizationProblem prob;
@@ -1586,8 +1593,9 @@ void InterpolationRemap::RemapHydro(const Vector &ind_rho_e_v_0,
                              false);
       }
       const BlockVector x_target(x_initial);
-      QuadraticResponse obj(pmesh_final.GetComm(),
-                            static_cast<BlockOperator&>(mass.GetGradient(x_initial)));
+      BlockOperator mass(offsets);
+      for (int i=0; i<nf; i++) { mass.SetBlock(i, i, i < 3 ? &mass_q : &mass_h1); }
+      QuadraticResponse obj(pmesh_final.GetComm(), mass);
       obj.SetShift(x_target);
       prob.RegisterResponse(ResponseRole::Objective(), all_fields, &obj);
 
@@ -1629,9 +1637,17 @@ void InterpolationRemap::RemapHydro(const Vector &ind_rho_e_v_0,
       }
       prob.Finalize();
 
-      Dykstra projector(pmesh_final.GetComm(), mass, atol, max_iter);
+      BregmanDykstra projector(pmesh_final.GetComm(), nf);
+      for (int i=0; i<nf; i++)
+      {
+         projector.SetRiesz(i, &(i < 3 ? mass_q : mass_h1).GetInverse(), false);
+      }
       projector.SetAndersonAcceleration(anderson_window, anderson_beta);
       projector.SetOptimizationProblem(prob);
+      projector.SetAbsTol(atol);
+      projector.SetRelTol(0.0);
+      projector.SetMaxIter(max_iter);
+      projector.SetPrintLevel(1);
       if (!p_control) { projector.Mult(x_target, x_initial); }
       else
       {
@@ -1901,7 +1917,7 @@ void InterpolationRemap::RemapHydro(const Vector &ind_rho_e_v_0,
 }
 
 // Joint multi-material remap: all materials solved in one two-stage system so
-// it can enforce sum_k eta_k = 1 (Dykstra::EnforceSumToOne) and tie the
+// it can enforce sum_k eta_k = 1 (BregmanDykstra::EnforceSumToOne) and tie the
 // per-material velocity blocks to one shared field (SetDuplicatedVelocity),
 // both of which the two-stage does for num_materials > 1. Element-wise bounds
 // as in RemapHydro, energy at the quadrature points. opt 2 only.

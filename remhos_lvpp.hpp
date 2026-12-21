@@ -1,8 +1,10 @@
 #ifndef REMHOS_LVPP_HPP
 #define REMHOS_LVPP_HPP
 #include "mfem.hpp"
+#include "remap.hpp"
 #include "remap_dykstra.hpp"
 #include "remap_response.hpp"
+#include <memory>
 #include <vector>
 
 namespace mfem
@@ -121,27 +123,17 @@ private:
    const int num_materials, dim;
    const bool remap_v;
    const Options opts;
-
    const int size_qf, size_v1;
-   const int num_vel;                // dim if remap_v, else 0
-   const int per_mat;                // per material in Solve: [eta, rho, e, v]
-   // Fields of the problem: per material (eta, rho, p), the shared velocity
-   // components, then e per material. Stage 1 is the leading fields and stage
-   // 2 the trailing ones, so each is a contiguous part of the state.
-   // (eta_k, rho_k, p_k) = 3k, 3k+1, 3k+2; v_d = iv + d; e_k = ie + k
-   const int iv, ie;
+   const int n_vel;     // shared velocity fields: dim when remap_v, else 0
+   const int per_mat;   // per-material size of the interleaved state
 
-   /// Stage 1: project (eta, rho, p, v), the leading fields of @a X.
-   void SolveStage1(const OptimizationProblem &prob, const Array<int> &funcs,
-                    BlockVector &X, const std::vector<Vector> &p_min,
-                    const std::vector<Vector> &p_max);
+   // Field ids: per material eta, rho, p, e, then the shared velocity.
+   int Eta(int k) const { return 4*k; }
+   int Rho(int k) const { return 4*k + 1; }
+   int P(int k) const { return 4*k + 2; }
+   int E(int k) const { return 4*k + 3; }
+   int Vel(int d) const { return 4*num_materials + d; }
 
-   /// Stage 2: project e with (eta, rho, v) frozen at their stage-1 values.
-   /// Sets the energy box in @a lo, @a hi and the target in @a Xt.
-   void SolveStage2(const OptimizationProblem &prob, const Array<int> &funcs,
-                    BlockVector &X, BlockVector &lo, BlockVector &hi,
-                    BlockVector &Xt, const std::vector<Vector> &p_min,
-                    const std::vector<Vector> &p_max, const Vector &e_interp);
 };
 
 }

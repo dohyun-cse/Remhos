@@ -22,13 +22,13 @@ namespace mfem
 {
 
 EnergyBoxReport IntersectEnergyBoxWithPressure(MPI_Comm comm,
-      const Vector &rho_q,
-      const Vector &p_min_q,
-      const Vector &p_max_q,
-      const Vector &ind_q,
-      real_t gm1,
-      real_t ind_tol, real_t rho_tol_rel,
-      Vector &e_min, Vector &e_max)
+                                               const Vector &rho_q,
+                                               const Vector &p_min_q,
+                                               const Vector &p_max_q,
+                                               const Vector &ind_q,
+                                               real_t gm1,
+                                               real_t ind_tol, real_t rho_tol_rel,
+                                               Vector &e_min, Vector &e_max)
 {
    EnergyBoxReport rep;
    // Energy and the pressure box share the quadrature points, so the pressure
@@ -86,7 +86,7 @@ EnergyBoxReport IntersectEnergyBoxWithPressure(MPI_Comm comm,
       rep.max_tighten = std::max(rep.max_tighten, dmp_w - (hi - lo));
       rep.max_dmp_excursion = std::max(rep.max_dmp_excursion,
                                        std::max(std::max(dmp_lo - lo, hi - dmp_hi),
-                                             0.0));
+                                                0.0));
       rep.max_p_excursion = std::max(rep.max_p_excursion,
                                      std::max(std::max(p_lo - lo, hi - p_hi),
                                               0.0));
@@ -97,14 +97,37 @@ EnergyBoxReport IntersectEnergyBoxWithPressure(MPI_Comm comm,
    return rep;
 }
 
+
+// DIAGNOSTIC (2026-12-20): non-finite entries of a vector, first index.
+static void DiagNonFinite(MPI_Comm comm, const char *tag, int k,
+                          const Vector &v, const Vector *a = nullptr,
+                          const Vector *b = nullptr, const Vector *c = nullptr,
+                          const Vector *d = nullptr)
+{
+   const real_t *x = v.HostRead();
+   int nbad = 0, first = -1;
+   for (int i = 0; i < v.Size(); i++)
+   { if (!std::isfinite(x[i])) { if (first < 0) { first = i; } nbad++; } }
+   if (nbad == 0) { return; }
+   int r; MPI_Comm_rank(comm, &r);
+   mfem::out << "  [stage2 diag rank " << r << "] " << tag << " mat " << k
+             << ": " << nbad << "/" << v.Size() << " non-finite; first " << first
+             << " val " << x[first];
+   if (a) { mfem::out << " a " << (*a)(first); }
+   if (b) { mfem::out << " b " << (*b)(first); }
+   if (c) { mfem::out << " c " << (*c)(first); }
+   if (d) { mfem::out << " d " << (*d)(first); }
+   mfem::out << '\n';
+}
+
 // Pressure p = gm1 * rho * e at the quadrature points, with rho and e both
 // quadrature functions.
 static void PressureQF(real_t gm1, const QuadratureFunction &rho,
                        const Vector &e, QuadratureFunction &p)
 {
-   const int n = rho.Size();
-   p.SetSize(n);
-   for (int i = 0; i < n; i++) { p(i) = gm1 * rho(i) * e(i); }
+   p.SetSize(rho.Size());
+   p.Set(gm1, rho);
+   p *= e;
 }
 
 TwoStagePressureRemap::TwoStagePressureRemap(
@@ -115,12 +138,8 @@ TwoStagePressureRemap::TwoStagePressureRemap(
    : qspace(qspace_), pfes_v_scalar(pfes_v_scalar_)
    , mass_q(mass_q_), mass_h1(mass_h1_)
    , num_materials(num_materials_), dim(dim_), remap_v(remap_v_), opts(opts_)
-   , size_qf(qspace_.GetSize())
-   , size_v1(pfes_v_scalar_.GetTrueVSize())
-   , num_vel(dim_ * (int)remap_v_)
-   , per_mat(3*size_qf + num_vel*size_v1)
-   , iv(3*num_materials)
-   , ie(iv + num_vel)
+   , size_qf(qspace_.GetSize()), size_v1(pfes_v_scalar_.GetTrueVSize())
+   , n_vel(remap_v_ ? dim_ : 0), per_mat(3*size_qf + n_vel*size_v1)
 { }
 
 void TwoStagePressureRemap::Solve(const Vector &x_min, const Vector &x_max,
@@ -137,135 +156,83 @@ void TwoStagePressureRemap::Solve(const Vector &x_min, const Vector &x_max,
                (int)p_max.size() == num_materials,
                "TwoStagePressureRemap::Solve: pressure box size mismatch.");
    MPI_Comm comm = pfes_v_scalar.GetComm();
+   Vector &xmin = const_cast<Vector&>(x_min);
+   Vector &xmax = const_cast<Vector&>(x_max);
 
-   if (Mpi::Root())
+   // One problem for both stages: per material eta, rho, p, e, then the
+   // shared velocity. Stage 1 solves over (eta, rho, p, v), stage 2 over e.
+   OptimizationProblem prob;
+   for (int k = 0; k < num_materials; k++)
    {
-      out << "\nPressure control, stage 1: project (ind, rho, p"
-          << (remap_v ? ", v)" : ")") << std::endl;
+      for (int i = 0; i < 4; i++) { prob.RegisterField(size_qf); }
    }
+   for (int d = 0; d < n_vel; d++) { prob.RegisterField(size_v1); }
+   const Array<int> &sizes = prob.GetFieldSizes();
+   Vector y(sizes.Sum());
+   MultiVector Y(y, sizes);
 
-   // State, bounds and objective target, one block per field. The velocity is
-   // shared: material 0's copy in x is used.
-   const int nf = ie + num_materials;
-   Array<int> sizes(nf), offsets(nf + 1);
-   for (int i = 0; i < nf; i++)
-   {
-      sizes[i] = (i >= iv && i < ie) ? size_v1 : size_qf;
-   }
-   offsets[0] = 0;
-   for (int i = 0; i < nf; i++) { offsets[i+1] = offsets[i] + sizes[i]; }
-   BlockVector X(offsets), lo(offsets), hi(offsets), Xt(offsets);
-
-   // The interpolated energy is needed in stage 2 as a fallback target.
-   Vector e_interp(num_materials*size_qf);
+   // Fields from the interleaved state. p is the interpolated pressure,
+   // clamped into its box; e gets its box in stage 2.
+   Vector s, lo, hi;
    real_t pviol_interp = 0.0;
    for (int k = 0; k < num_materials; k++)
    {
-      const int b = k*per_mat;
-      auto get = [&](Vector &dst, const Vector &v, int slot)
+      for (int i = 0; i < 3; i++)
       {
-         const Vector src(const_cast<real_t*>(v.GetData()) + b + slot*size_qf,
-                          size_qf);
-         dst = src;
-      };
-      get(X.GetBlock(3*k), x, 0);
-      get(lo.GetBlock(3*k), x_min, 0);
-      get(hi.GetBlock(3*k), x_max, 0);
-      get(X.GetBlock(3*k + 1), x, 1);
-      get(lo.GetBlock(3*k + 1), x_min, 1);
-      get(hi.GetBlock(3*k + 1), x_max, 1);
-      get(X.GetBlock(ie + k), x, 2);
-      get(lo.GetBlock(ie + k), x_min, 2);
-      get(hi.GetBlock(ie + k), x_max, 2);
-      e_interp.SetVector(X.GetBlock(ie + k), k*size_qf);
-
-      // The interpolated pressure rho_interp*e_interp, clamped into the
-      // pressure box, with the box itself as the bound.
-      QuadratureFunction rho_k(&qspace, X.GetBlock(3*k + 1).GetData());
-      QuadratureFunction p_init(&qspace);
-      PressureQF(opts.gamma_minus_one[k], rho_k, X.GetBlock(ie + k), p_init);
-      Vector &p0 = X.GetBlock(3*k + 2);
-      const Vector &ind_k = X.GetBlock(3*k);
+         s.MakeRef(x, k*per_mat + i*size_qf, size_qf);
+         Y[i < 2 ? 4*k + i : E(k)] = s;
+         if (i == 2) { continue; }
+         lo.MakeRef(xmin, k*per_mat + i*size_qf, size_qf);
+         hi.MakeRef(xmax, k*per_mat + i*size_qf, size_qf);
+         prob.SetFieldBounds(4*k + i, lo, hi);
+      }
+      const Vector &eta = Y[Eta(k)], &rho = Y[Rho(k)], &e = Y[E(k)];
+      Vector &p = Y[P(k)];
       for (int i = 0; i < size_qf; i++)
       {
-         if (ind_k(i) > opts.ind_tol)
+         const real_t pi = opts.gamma_minus_one[k] * rho(i) * e(i);
+         if (eta(i) > opts.ind_tol)
          {
-            pviol_interp = std::max(pviol_interp,
-                                    std::max(p_init(i) - p_max[k](i),
-                                             p_min[k](i) - p_init(i)));
+            pviol_interp = std::max(pviol_interp, std::max(pi - p_max[k](i),
+                                                           p_min[k](i) - pi));
          }
-         p0(i) = std::min(std::max(p_init(i), p_min[k](i)), p_max[k](i));
+         p(i) = std::min(std::max(pi, p_min[k](i)), p_max[k](i));
       }
-      lo.GetBlock(3*k + 2) = p_min[k];
-      hi.GetBlock(3*k + 2) = p_max[k];
+      prob.SetFieldBounds(P(k), p_min[k], p_max[k]);
    }
-   for (int d = 0; d < num_vel; d++)
+   for (int d = 0; d < n_vel; d++)
    {
-      const int b = 3*size_qf + d*size_v1;
-      for (int i = 0; i < size_v1; i++)
-      {
-         X.GetBlock(iv + d)(i)  = x(b + i);
-         lo.GetBlock(iv + d)(i) = x_min(b + i);
-         hi.GetBlock(iv + d)(i) = x_max(b + i);
-      }
+      s.MakeRef(x, 3*size_qf + d*size_v1, size_v1);
+      lo.MakeRef(xmin, 3*size_qf + d*size_v1, size_v1);
+      hi.MakeRef(xmax, 3*size_qf + d*size_v1, size_v1);
+      Y[Vel(d)] = s;
+      prob.SetFieldBounds(Vel(d), lo, hi);
    }
-   Xt = X;
    pviol_interp = allreduce(comm, pviol_interp, MPI_MAX);
-   if (Mpi::Root())
-   {
-      out << "  Interpolated pressure-bound violation (where material present)"
-          << " = " << pviol_interp << std::endl;
-   }
 
-   // Problem: 0.5 |X - Xt|_M^2 subject to the conservation laws, in both the
-   // (eta, rho, p, v) and the (eta, rho, e, v) variables. The bounds are
-   // borrowed, so that stage 2 can set the energy box.
-   OptimizationProblem prob;
-   for (int i = 0; i < nf; i++)
-   {
-      prob.RegisterField(sizes[i]);
-      prob.SetFieldBounds(i, lo.GetBlock(i), hi.GetBlock(i), false);
-   }
-   Vector dummy;
-   BlockOperator M(offsets);
-   for (int i = 0; i < nf; i++)
-   {
-      const bool vel = i >= iv && i < ie;
-      M.SetDiagonalBlock(i, &(vel ? mass_h1 : mass_q).GetGradient(dummy));
-   }
-   QuadraticResponse obj(comm, M);
-   obj.SetShift(Xt);
-   Array<int> all_fields(nf);
-   for (int i = 0; i < nf; i++) { all_fields[i] = i; }
-   const int obj_id = prob.RegisterResponse(ResponseRole::Objective(),
-                                            all_fields, &obj);
-
-   std::vector<std::unique_ptr<IntegralFunctionalBase>> laws;
-   Array<int> funcs1({obj_id}), funcs2({obj_id});
-   // int f(eta_k, rho_k, ...) dx = target on fields ids
-   auto add = [&](IntegralFunctionalBase *f, const Array<int> &ids, real_t target,
-                  Array<int> &stage)
-   {
-      laws.emplace_back(f);
-      stage.Append(prob.RegisterResponse(ResponseRole::Equality(target), ids, f));
-   };
+   // Conservation: stage 1 uses the energy in p, stage 2 the energy in e.
+   Array<int> funcs1, funcs2;
    for (int k = 0; k < num_materials; k++)
    {
       const real_t gm1 = opts.gamma_minus_one[k];
-      const int eta = 3*k, rho = 3*k + 1, p = 3*k + 2, e = ie + k;
-      add(new IntegralFunctional<Volume>(qspace), Array<int>({eta}), volume_0(k), funcs1);
-      add(new IntegralFunctional<Mass>(qspace), Array<int>({eta, rho}), mass_0(k), funcs1);
+      funcs1.Append(prob.RegisterResponse(
+                       ResponseRole::Equality(volume_0(k)),
+                       Array<int>({Eta(k)}),
+                       new IntegralFunctional<Volume>(qspace), true));
+      funcs1.Append(prob.RegisterResponse(
+                       ResponseRole::Equality(mass_0(k)),
+                       Array<int>({Eta(k), Rho(k)}),
+                       new IntegralFunctional<Mass>(qspace), true));
+      IntegralFunctionalBase *energy_p, *energy_e;
+      Array<int> pvars({Eta(k), Rho(k), P(k)}), evars({Eta(k), Rho(k), E(k)});
       if (!remap_v)
       {
-         add(new IntegralFunctional<PressureInternalEnergy>(
-                qspace, PressureInternalEnergy{gm1}), Array<int>({eta, p}), energy_0(k), funcs1);
-         add(new IntegralFunctional<InternalEnergy>(qspace), Array<int>({eta, rho, e}),
-             energy_0(k), funcs2);
-         continue;
+         energy_p = new IntegralFunctional<PressureInternalEnergy>(
+            qspace, PressureInternalEnergy{gm1});
+         energy_e = new IntegralFunctional<InternalEnergy>(qspace);
+         pvars = Array<int>({Eta(k), P(k)});
       }
-      // total energy, with v as H1 inputs
-      IntegralFunctionalBase *energy_p, *energy_e;
-      if (dim == 2)
+      else if (dim == 2)
       {
          energy_p = new IntegralFunctional<PressureTotalEnergy<2>>(
             qspace, PressureTotalEnergy<2> {gm1});
@@ -277,84 +244,74 @@ void TwoStagePressureRemap::Solve(const Vector &x_min, const Vector &x_max,
             qspace, PressureTotalEnergy<3> {gm1});
          energy_e = new IntegralFunctional<TotalEnergy<3>>(qspace);
       }
-      Array<int> ids_p({eta, rho, p}), ids_e({eta, rho, e});
-      for (int d = 0; d < dim; d++)
+      for (int d = 0; d < n_vel; d++)
       {
          energy_p->SetFESpace(3 + d, pfes_v_scalar);
          energy_e->SetFESpace(3 + d, pfes_v_scalar);
-         ids_p.Append(iv + d);
-         ids_e.Append(iv + d);
+         pvars.Append(Vel(d));
+         evars.Append(Vel(d));
       }
-      add(energy_p, ids_p, energy_0(k), funcs1);
-      for (int d = 0; d < dim; d++)
+      funcs1.Append(prob.RegisterResponse(ResponseRole::Equality(energy_0(k)),
+                                          pvars, energy_p, true));
+      funcs2.Append(prob.RegisterResponse(ResponseRole::Equality(energy_0(k)),
+                                          evars, energy_e, true));
+      for (int d = 0; d < n_vel; d++)
       {
          auto *moment = new IntegralFunctional<DirMomentum>(qspace);
          moment->SetFESpace(2, pfes_v_scalar);
-         add(moment, Array<int>({eta, rho, iv + d}), moment_0(k*dim + d), funcs1);
+         funcs1.Append(prob.RegisterResponse(
+                          ResponseRole::Equality(moment_0(k*dim + d)),
+                          Array<int>({Eta(k), Rho(k), Vel(d)}), moment, true));
       }
-      add(energy_e, ids_e, energy_0(k), funcs2);
    }
 
-   SolveStage1(prob, funcs1, X, p_min, p_max);
-   SolveStage2(prob, funcs2, X, lo, hi, Xt, p_min, p_max, e_interp);
-
-   // Back to the per-material layout, with the shared velocity in every copy.
+   // Stage 1: project (eta, rho, p, v), e frozen.
+   if (Mpi::Root())
+   {
+      out << "\nPressure control, stage 1: project (ind, rho, p"
+          << (remap_v ? ", v)" : ")") << "\n"
+          << "  Interpolated pressure-bound violation (where material present)"
+          << " = " << pviol_interp << std::endl;
+   }
+   Array<int> active1, eta1;
    for (int k = 0; k < num_materials; k++)
    {
-      const int b = k*per_mat;
-      x.SetVector(X.GetBlock(3*k), b);
-      x.SetVector(X.GetBlock(3*k + 1), b + size_qf);
-      x.SetVector(X.GetBlock(ie + k), b + 2*size_qf);
-      for (int d = 0; d < num_vel; d++)
+      eta1.Append(active1.Size());
+      active1.Append(Eta(k)); active1.Append(Rho(k)); active1.Append(P(k));
+   }
+   for (int d = 0; d < n_vel; d++) { active1.Append(Vel(d)); }
+   {
+      prob.Finalize();
+      SubOptimizationProblem sub = prob.MakeSubProblem(active1, funcs1, &Y);
+      const Array<int> &sub_sizes = sub.GetFieldSizes();
+      BregmanDykstra projector(comm, active1.Size());
+      for (int a = 0; a < active1.Size(); a++)
       {
-         x.SetVector(X.GetBlock(iv + d), b + 3*size_qf + d*size_v1);
+         const MassOperator &m = active1[a] < Vel(0) ? mass_q : mass_h1;
+         projector.SetRiesz(a, &m.GetInverse(), false);
       }
+      projector.SetAndersonAcceleration(opts.anderson_window,
+                                        opts.anderson_beta);
+      // Sum-to-one couples the per-material indicators; with a single material
+      // it would force eta == 1 everywhere, contradicting the volume constraint.
+      if (num_materials > 1) { projector.EnforceSumToOne(eta1); }
+      projector.SetOptimizationProblem(sub);
+      projector.SetAbsTol(opts.atol);
+      projector.SetRelTol(0.0);
+      projector.SetMaxIter(opts.max_iter);
+      projector.SetPrintLevel(1);
+      Vector z0(sub_sizes.Sum()), z(sub_sizes.Sum());
+      MultiVector Z0(z0, sub_sizes), Z(z, sub_sizes);
+      for (int a = 0; a < active1.Size(); a++) { Z0[a] = Y[active1[a]]; }
+      projector.Mult(z0, z);
+      for (int a = 0; a < active1.Size(); a++) { Y[active1[a]] = Z[a]; }
    }
-
-}
-
-void TwoStagePressureRemap::SolveStage1(const OptimizationProblem &prob,
-                                        const Array<int> &funcs,
-                                        BlockVector &X,
-                                        const std::vector<Vector> &p_min,
-                                        const std::vector<Vector> &p_max)
-{
-   MPI_Comm comm = pfes_v_scalar.GetComm();
-
-   // The leading fields, with the energy frozen.
-   const int nf = ie;
-   Array<int> fields(nf);
-   MultiMassOperator mass;
-   for (int i = 0; i < nf; i++)
-   {
-      fields[i] = i;
-      mass.Append(i < iv ? mass_q : mass_h1);
-   }
-   const MultiVector Xmv(X, prob.GetFieldSizes());
-   SubOptimizationProblem sub = prob.MakeSubProblem(fields, funcs, &Xmv);
-   sub.Finalize();
-
-   Dykstra projector(comm, mass, opts.atol, opts.max_iter);
-   projector.SetAndersonAcceleration(opts.anderson_window, opts.anderson_beta);
-   // Sum-to-one couples the per-material indicators; with a single material it
-   // would force eta == 1 everywhere, contradicting the volume constraint.
-   if (num_materials > 1)
-   {
-      Array<int> ind_fields(num_materials);
-      for (int k = 0; k < num_materials; k++) { ind_fields[k] = 3*k; }
-      projector.EnforceSumToOne(ind_fields);
-   }
-   projector.SetOptimizationProblem(sub);
-
-   Vector x1(X, 0, X.GetBlock(ie).GetData() - X.GetData());
-   const Vector x1_0(x1);
-   projector.Mult(x1_0, x1);
 
    // The pressure is bounded by construction; report it as a sanity check.
    real_t pviol = 0.0;
    for (int k = 0; k < num_materials; k++)
    {
-      const Vector &pk = X.GetBlock(3*k + 2);
+      const Vector &pk = Y[P(k)];
       for (int i = 0; i < size_qf; i++)
       {
          pviol = std::max(pviol, std::max(pk(i) - p_max[k](i),
@@ -365,35 +322,20 @@ void TwoStagePressureRemap::SolveStage1(const OptimizationProblem &prob,
    if (Mpi::Root())
    {
       out << "  Stage 1 auxiliary-pressure bound violation = " << pviol
-          << std::endl;
-   }
-}
-
-void TwoStagePressureRemap::SolveStage2(const OptimizationProblem &prob,
-                                        const Array<int> &funcs,
-                                        BlockVector &X, BlockVector &lo,
-                                        BlockVector &hi, BlockVector &Xt,
-                                        const std::vector<Vector> &p_min,
-                                        const std::vector<Vector> &p_max,
-                                        const Vector &e_interp)
-{
-   MPI_Comm comm = pfes_v_scalar.GetComm();
-   if (Mpi::Root())
-   {
-      out << "\nPressure control, stage 2: project e at frozen (ind, rho"
+          << "\n\nPressure control, stage 2: project e at frozen (ind, rho"
           << (remap_v ? ", v)" : ")") << std::endl;
    }
 
+   // Stage 2: box and target for e from the stage-1 state, then project e.
    EnergyBoxReport rep_all;
-   Vector g_quad(size_qf);
-
+   Array<int> active2;
    for (int k = 0; k < num_materials; k++)
    {
       const real_t gm1 = opts.gamma_minus_one[k];
-      const Vector &ind_star = X.GetBlock(3*k);
-      const Vector &rho_star = X.GetBlock(3*k + 1);
-      const Vector &p_star   = X.GetBlock(3*k + 2);
-      Vector &e_lo = lo.GetBlock(ie + k), &e_hi = hi.GetBlock(ie + k);
+      const Vector &ind_star = Y[Eta(k)], &rho_star = Y[Rho(k)];
+      const Vector &p_star = Y[P(k)];
+      Vector &e_k = Y[E(k)];
+      active2.Append(E(k));
 
       // Density floor, relative to the material's largest density so it does
       // not depend on units. Same convention as the box construction.
@@ -403,36 +345,30 @@ void TwoStagePressureRemap::SolveStage2(const OptimizationProblem &prob,
       rho_scale = allreduce(comm, rho_scale, MPI_MAX);
       const real_t rho_floor = opts.rho_tol_rel * rho_scale;
 
-      // Target first, since the box is required to keep it feasible. The energy
-      // consistent with the stage-1 pressure, evaluated at the quadrature
-      // points. Where the material is absent the pressure carries no
-      // information and the interpolated energy is used instead.
-      Vector &e_k = X.GetBlock(ie + k);
-      const Vector e_int_k(const_cast<Vector&>(e_interp).GetData() + k*size_qf,
-                           size_qf);
+      // Target: the energy consistent with the stage-1 pressure,
+      // g = p/((gamma-1)*rho). Where the density is negligible p carries no
+      // information about e, and the interpolated energy (still in e_k) is
+      // kept.
       if (opts.e_target_from_pressure)
       {
-         // g = p/((gamma-1)*rho) at the quadrature points. Where the material is
-         // absent or the density is negligible, p carries no info about e, so the
-         // interpolated energy is used there instead.
          for (int i = 0; i < size_qf; i++)
          {
-            const bool informative = rho_star(i) > rho_floor;
-            g_quad(i) = informative ? p_star(i) / (gm1 * rho_star(i)) : e_int_k(i);
+            if (rho_star(i) > rho_floor)
+            {
+               e_k(i) = p_star(i) / (gm1 * rho_star(i));
+            }
          }
-         e_k = g_quad;
       }
-      else { e_k = e_int_k; }
-      Xt.GetBlock(ie + k) = e_k;
 
       // Box: the energy values admissible for both the energy DMP bound and
-      // the pressure bound at the frozen density. e_lo, e_hi hold the DMP box.
+      // the pressure bound at the frozen density.
+      lo.MakeRef(xmin, k*per_mat + 2*size_qf, size_qf);
+      hi.MakeRef(xmax, k*per_mat + 2*size_qf, size_qf);
+      Vector e_lo(lo), e_hi(hi);
       const EnergyBoxReport r =
-         IntersectEnergyBoxWithPressure(comm,
-                                        rho_star, p_min[k], p_max[k], ind_star,
-                                        gm1,
-                                        opts.ind_tol, opts.rho_tol_rel,
-                                        e_lo, e_hi);
+         IntersectEnergyBoxWithPressure(comm, rho_star, p_min[k], p_max[k],
+                                        ind_star, gm1, opts.ind_tol,
+                                        opts.rho_tol_rel, e_lo, e_hi);
       rep_all.max_tighten = std::max(rep_all.max_tighten, r.max_tighten);
       rep_all.max_clip    = std::max(rep_all.max_clip, r.max_clip);
       rep_all.max_dmp_excursion = std::max(rep_all.max_dmp_excursion,
@@ -440,13 +376,19 @@ void TwoStagePressureRemap::SolveStage2(const OptimizationProblem &prob,
       rep_all.max_p_excursion = std::max(rep_all.max_p_excursion,
                                          r.max_p_excursion);
       rep_all.n_empty    += r.n_empty;
-
+      // DIAGNOSTIC (2026-12-20): a = ind*, b = rho*, c = p*, d = e_lo / e_hi.
+      DiagNonFinite(comm, "stage1 ind", k, ind_star);
+      DiagNonFinite(comm, "stage1 rho", k, rho_star, &ind_star);
+      DiagNonFinite(comm, "stage1 p", k, p_star, &ind_star, &rho_star);
+      DiagNonFinite(comm, "e target (pre-clamp)", k, e_k, &ind_star, &rho_star, &p_star);
+      DiagNonFinite(comm, "e_lo", k, e_lo, &ind_star, &rho_star, &p_star, &e_hi);
+      DiagNonFinite(comm, "e_hi", k, e_hi, &ind_star, &rho_star, &p_star, &e_lo);
       for (int i = 0; i < size_qf; i++)
       {
          e_k(i) = std::min(std::max(e_k(i), e_lo(i)), e_hi(i));
       }
+      prob.SetFieldBounds(E(k), e_lo, e_hi);
    }
-
    int n_empty = (int)allreduce(comm, (real_t)rep_all.n_empty, MPI_SUM);
    real_t tighten = allreduce(comm, rep_all.max_tighten, MPI_MAX);
    real_t clip    = allreduce(comm, rep_all.max_clip, MPI_MAX);
@@ -462,42 +404,58 @@ void TwoStagePressureRemap::SolveStage2(const OptimizationProblem &prob,
           << ", max excursion outside the pressure box = "
           << p_excur << std::endl;
    }
+   {
+      prob.Finalize();
+      SubOptimizationProblem sub = prob.MakeSubProblem(active2, funcs2, &Y);
+      const Array<int> &sub_sizes = sub.GetFieldSizes();
+      BregmanDykstra projector(comm, num_materials);
+      for (int k = 0; k < num_materials; k++)
+      { projector.SetRiesz(k, &mass_q.GetInverse(), false); }
+      projector.SetAndersonAcceleration(opts.anderson_window, opts.anderson_beta);
+      projector.SetOptimizationProblem(sub);
+      projector.SetAbsTol(opts.atol);
+      projector.SetRelTol(0.0);
+      projector.SetMaxIter(opts.max_iter);
+      projector.SetPrintLevel(1);
+      Vector z0(sub_sizes.Sum()), z(sub_sizes.Sum());
+      MultiVector Z0(z0, sub_sizes), Z(z, sub_sizes);
+      for (int k = 0; k < num_materials; k++) { Z0[k] = Y[E(k)]; }
+      projector.Mult(z0, z);
+      for (int k = 0; k < num_materials; k++) { Y[E(k)] = Z[k]; }
+   }
+   // DIAGNOSTIC (2026-12-20): stage-2 output, a = ind, b = rho.
+   for (int k = 0; k < num_materials; k++)
+   { DiagNonFinite(comm, "stage2 e out", k, Y[E(k)], &Y[Eta(k)], &Y[Rho(k)]); }
 
-   // The trailing fields: one energy law per material, everything else frozen.
-   Array<int> fields(num_materials);
-   MultiMassOperator mass;
+   // Back to the interleaved state; the velocity goes to every material.
    for (int k = 0; k < num_materials; k++)
    {
-      fields[k] = ie + k;
-      mass.Append(mass_q);
+      for (int i = 0; i < 3; i++)
+      {
+         s.MakeRef(x, k*per_mat + i*size_qf, size_qf);
+         s = Y[i < 2 ? 4*k + i : E(k)];
+      }
+      for (int d = 0; d < n_vel; d++)
+      {
+         s.MakeRef(x, k*per_mat + 3*size_qf + d*size_v1, size_v1);
+         s = Y[Vel(d)];
+      }
    }
-   const MultiVector Xmv(X, prob.GetFieldSizes());
-   SubOptimizationProblem sub = prob.MakeSubProblem(fields, funcs, &Xmv);
-   sub.Finalize();
-
-   Dykstra projector(comm, mass, opts.atol, opts.max_iter);
-   projector.SetAndersonAcceleration(opts.anderson_window, opts.anderson_beta);
-   projector.SetOptimizationProblem(sub);
-
-   Vector x2(X, X.GetBlock(ie).GetData() - X.GetData(),
-             num_materials*size_qf);
-   const Vector x2_0(x2);
-   projector.Mult(x2_0, x2);
 
    // Physical pressure of the recovered state, against the pressure box. The
    // masked figure is the meaningful one: a pressure bound at a quadrature
    // point that carries no material does not constrain anything physical.
-   real_t pviol = 0.0, pviol_mat = 0.0, maxP = 0.0;
+   real_t pviol_all = 0.0, pviol_mat = 0.0, maxP = 0.0;
    for (int k = 0; k < num_materials; k++)
    {
-      const Vector &ind_k = X.GetBlock(3*k);
-      QuadratureFunction rho_k(&qspace, X.GetBlock(3*k + 1).GetData());
+      const Vector &ind_k = Y[Eta(k)];
+      QuadratureFunction rho_k(&qspace, Y[Rho(k)].GetData());
       QuadratureFunction P_k(&qspace);
-      PressureQF(opts.gamma_minus_one[k], rho_k, X.GetBlock(ie + k), P_k);
+      PressureQF(opts.gamma_minus_one[k], rho_k, Y[E(k)], P_k);
       for (int i = 0; i < size_qf; i++)
       {
          const real_t v = std::max(P_k(i) - p_max[k](i), p_min[k](i) - P_k(i));
-         pviol = std::max(pviol, v);
+         pviol_all = std::max(pviol_all, v);
          if (ind_k(i) > opts.ind_tol)
          {
             pviol_mat = std::max(pviol_mat, v);
@@ -505,13 +463,13 @@ void TwoStagePressureRemap::SolveStage2(const OptimizationProblem &prob,
          }
       }
    }
-   pviol     = allreduce(comm, pviol,     MPI_MAX);
+   pviol_all = allreduce(comm, pviol_all, MPI_MAX);
    pviol_mat = allreduce(comm, pviol_mat, MPI_MAX);
    maxP      = allreduce(comm, maxP,      MPI_MAX);
    if (Mpi::Root())
    {
       out << "  Final pressure-bound violation = " << pviol_mat
-          << " where material is present, " << pviol << " raw"
+          << " where material is present, " << pviol_all << " raw"
           << " (maxP = " << maxP << ")" << std::endl;
    }
 }

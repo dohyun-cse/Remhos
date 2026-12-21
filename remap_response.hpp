@@ -22,51 +22,9 @@ private:
    mutable Vector E_vec, L_vec;
 
 public:
-   QuadratureLinearForm(QuadratureSpace &qs, const FiniteElementSpace &fes)
-      : Operator(fes.GetTrueVSize(), qs.GetSize()), qspace(qs)
-   {
-      const Mesh &mesh = *fes.GetMesh();
-      MFEM_VERIFY(&mesh == qs.GetMesh(), "Spaces are on different meshes.");
-      MFEM_VERIFY(mesh.GetNumGeometries(mesh.Dimension()) <= 1,
-                  "Mixed meshes are not supported.");
-      MFEM_VERIFY(fes.GetVDim() == 1, "Only scalar spaces are supported.");
-      MFEM_VERIFY(!fes.IsVariableOrder(), "Variable order is not supported.");
-      MFEM_VERIFY(fes.FEColl()->GetMapType(mesh.Dimension())
-                  == FiniteElement::VALUE, "Only value maps are supported.");
-      P = fes.GetProlongationMatrix();
-      R = fes.GetElementRestriction(ElementDofOrdering::NATIVE);
-      MFEM_VERIFY(R, "The space has no element restriction.");
-      maps = &fes.GetTypicalFE()->GetDofToQuad(qs.GetIntRule(0),
-                                               DofToQuad::FULL);
-      E_vec.SetSize(R->Height());
-      E_vec.UseDevice(true);
-      L_vec.SetSize(P ? fes.GetVSize() : 0);
-      L_vec.UseDevice(true);
-   }
+   QuadratureLinearForm(QuadratureSpace &qs, const FiniteElementSpace &fes);
 
-   void Mult(const Vector &q, Vector &y) const override
-   {
-      MFEM_VERIFY(q.Size() == width, "Wrong quadrature vector size.");
-      y.SetSize(height);
-      const int nd = maps->ndof, nq = maps->nqpt, ne = qspace.GetNE();
-      const auto B = Reshape(maps->B.Read(), nq, nd);
-      const auto W = Reshape(qspace.GetWeights().Read(), nq, ne);
-      const auto Q = Reshape(q.Read(), nq, ne);
-      const auto E = Reshape(E_vec.Write(), nd, ne);
-      mfem::forall(nd * ne, [=] MFEM_HOST_DEVICE (int k)
-      {
-         const int e = k / nd, j = k % nd;
-         real_t s = 0.0;
-         for (int i = 0; i < nq; i++) { s += B(i, j) * W(i, e) * Q(i, e); }
-         E(j, e) = s;
-      });
-      if (P)
-      {
-         R->MultTranspose(E_vec, L_vec);
-         P->MultTranspose(L_vec, y);
-      }
-      else { R->MultTranspose(E_vec, y); }
-   }
+   void Mult(const Vector &q, Vector &y) const override;
 };
 
 /** @brief Base for F(u_0,...,u_{n-1}) = int f(u_0,...,u_{n-1}) dx, evaluated
@@ -130,43 +88,10 @@ protected:
    mutable Vector Fq;           // integrand at quadrature
 
    /// X -> Xq: the values of all variables at the quadrature points.
-   void Interpolate(const MultiVector &X, MultiVector &Xq_) const
-   {
-      const int n = NumVariables();
-      MFEM_VERIFY(X.NumBlocks() == n, "Expected " << n << " input blocks.");
-      for (int i = 0; i < n; i++)
-      {
-         MFEM_VERIFY(X[i].Size() == InputSizes()[i],
-                     "Input block " << i << " has the wrong size.");
-         if (!fespaces[i]) { Xq_.MakeRef(i, X[i]); continue; }
-
-         FEData &fe = fe_data.at(fespaces[i]);
-         if (fe.P) { fe.P->Mult(X[i], fe.L_vec); }
-         fe.R->Mult(fe.P ? fe.L_vec : X[i], fe.E_vec);
-         fe.qi->Values(fe.E_vec, Xq_[i]);
-      }
-   }
+   void Interpolate(const MultiVector &X, MultiVector &Xq_) const;
 
    /// DFq -> DF: pointwise derivatives to the dual vector of each variable.
-   void InterpolateTranspose(const MultiVector &DFq_, MultiVector &DF) const
-   {
-      const int n = NumVariables();
-      DF.SetNumBlocks(n);
-      for (int i = 0; i < n; i++)
-      {
-         if (fespaces[i])
-         {
-            fe_data.at(fespaces[i]).qlf->Mult(DFq_[i], DF[i]);
-            continue;
-         }
-         DF[i].SetSize(qspace.GetSize());
-         const real_t *w = qspace.GetWeights().Read();
-         const real_t *dfq = DFq_[i].Read();
-         real_t *df = DF[i].Write(true);
-         mfem::forall(qspace.GetSize(), [=] MFEM_HOST_DEVICE (int q)
-         { df[q] = w[q] * dfq[q]; });
-      }
-   }
+   void InterpolateTranspose(const MultiVector &DFq_, MultiVector &DF) const;
 
    /// Return sum_q w_q fq_q, summed over all MPI ranks.
    real_t Integrate(const Vector &fq) const
@@ -180,55 +105,12 @@ protected:
 
 public:
    /// All @a n variables start as quadrature functions on @a qs.
-   IntegralFunctionalBase(QuadratureSpace &qs, int n)
-      : ResponseFunction(QuadratureSizes(qs, n)), fespaces(n, nullptr), qspace(qs),
-        Xq(n), DFq(QuadratureSizes(qs, n), Device::GetDeviceMemoryType()),
-        Fq(qs.GetSize())
-   {
-      MFEM_VERIFY(n > 0, "The number of variables must be positive.");
-      Fq.UseDevice(true);
-#ifdef MFEM_USE_MPI
-      if (auto *pmesh = dynamic_cast<ParMesh*>(qs.GetMesh()))
-      { SetComm(pmesh->GetComm()); }
-#endif
-   }
+   IntegralFunctionalBase(QuadratureSpace &qs, int n);
 
    int NumVariables() const { return static_cast<int>(fespaces.size()); }
 
    /// Make variable @a i a scalar finite element function, given by true dofs.
-   void SetFESpace(int i, const FiniteElementSpace &fes)
-   {
-      MFEM_VERIFY(0 <= i && i < NumVariables(),
-                  "Variable " << i << " is out of range.");
-      if (fe_data.find(&fes) == fe_data.end())
-      {
-         FEData &fe = fe_data[&fes];
-         // also checks the mesh and that the space is scalar
-         fe.qlf = std::make_unique<QuadratureLinearForm>(qspace, fes);
-         const bool tensor = UsesTensorBasis(fes);
-         fe.P = fes.GetProlongationMatrix();
-         fe.R = fes.GetElementRestriction(
-                   tensor ? ElementDofOrdering::LEXICOGRAPHIC
-                   : ElementDofOrdering::NATIVE);
-         fe.qi = fes.GetQuadratureInterpolator(qspace);
-         MFEM_VERIFY(fe.R && fe.qi, "Unsupported finite element space.");
-         fe.qi->DisableTensorProducts(!tensor);
-         fe.qi->SetOutputLayout(QVectorLayout::byNODES);
-         fe.L_vec.SetSize(fe.P ? fes.GetVSize() : 0);
-         fe.L_vec.UseDevice(true);
-         fe.E_vec.SetSize(fe.R->Height());
-         fe.E_vec.UseDevice(true);
-      }
-      fespaces[i] = &fes;
-
-      // Xq[i] now holds data instead of referring to the input block.
-      Xq.MakeRef(i, DFq[i], 0, 0);
-      Xq[i].SetSize(qspace.GetSize(), Device::GetDeviceMemoryType());
-
-      Array<int> sizes(InputSizes());
-      sizes[i] = fes.GetTrueVSize();
-      SetSizes(sizes);
-   }
+   void SetFESpace(int i, const FiniteElementSpace &fes);
 
    /** @brief The derivative operator; MultMV() maps the input blocks to the
        dual vector blocks. It refers to this functional, which must outlive

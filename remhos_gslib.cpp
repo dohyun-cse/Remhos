@@ -16,8 +16,10 @@
 
 #include "remhos_gslib.hpp"
 #include "remhos_tools.hpp"
+#ifdef REMHOS_LEGACY_HIOP // HiOp problems on the old optimization API
 #include "remhos_HiOp.hpp"
 #include "remhos_HydroPressureHiOp.hpp"
+#endif
 #include "remhos_lvpp.hpp"
 
 #include <algorithm>
@@ -234,6 +236,7 @@ void InterpolationRemap::Remap(const ParGridFunction &u_init,
    }
    else if (opt_type == 1)
    {
+#ifdef REMHOS_LEGACY_HIOP
       OptimizationSolver* optsolver = NULL;
       {
 #ifdef MFEM_USE_HIOP
@@ -297,34 +300,34 @@ void InterpolationRemap::Remap(const ParGridFunction &u_init,
       u_final = y_out;
 
       delete optsolver;
+#else
+      MFEM_ABORT("HiOp remap is not ported to the new optimization API.");
+#endif
    }
    else if (opt_type == 2)
    {
       QuadratureSpace qspace_final(&pmesh_final, pfes_final.GetMaxElementOrder()+2);
       std::vector<ParFiniteElementSpace*> fes({&pfes_final});
-
-      Array<int> space_idx({0});
-      Array<int> offsets({0, pfes_final.GetTrueVSize()});
-
-      BlockVector x_initial(u_interpolated.GetTrueVector(), offsets);
-
       ComposedFunctional vol_func(remap::volume_f, remap::volume_df, qspace_final,
-                                  fes, space_idx);
+                                  fes, Array<int>({0}));
       vol_func.SetComm(pmesh_final.GetComm());
-      vol_func.SetTarget(mass_0);
-
-      StackedSharedFunctional C(offsets.Last());
-      C.AddFunctional(vol_func);
-      PointwiseFermiDirac sigmoid(u_final_min, u_final_max);
-      Array<LegendreFunction*> legendre_funcs({&sigmoid});
 
       MassOperator mass(pfes_final);
-      Dykstra projector(u_interpolated.ParFESpace()->GetComm(), C, mass,
-                        legendre_funcs, offsets,
-                        u_final_min, u_final_max, atol, max_iter);
+      OptimizationProblem prob;
+      prob.RegisterField(u_interpolated.Size());
+      prob.SetFieldBounds(0, u_final_min, u_final_max, false);
+      prob.RegisterResponse(ResponseRole::Equality(mass_0), Array<int>({0}),
+                            &vol_func);
+      Vector dummy;
+      QuadraticResponse obj(pmesh_final.GetComm(), mass.GetGradient(dummy));
+      obj.SetShift(u_interpolated);
+      prob.RegisterResponse(ResponseRole::Objective(), Array<int>({0}), &obj);
+      prob.Finalize();
+
+      Dykstra projector(pmesh_final.GetComm(), mass, atol, max_iter);
       projector.SetAndersonAcceleration(anderson_window, anderson_beta);
-      u_final = u_interpolated;
-      projector.Project(u_final);
+      projector.SetOptimizationProblem(prob);
+      projector.Mult(u_interpolated, u_final);
    }
 
    // Report masses.
@@ -450,6 +453,7 @@ void InterpolationRemap::Remap(const QuadratureFunction &u_init,
    }
    else if (opt_type == 1)
    {
+#ifdef REMHOS_LEGACY_HIOP
       QuadratureFunction u_desing(u_interpolated), u_initial(u_interpolated);
       OptimizationSolver* optsolver = NULL;
       {
@@ -481,32 +485,33 @@ void InterpolationRemap::Remap(const QuadratureFunction &u_init,
       u_final = y_out;
 
       delete optsolver;
+#else
+      MFEM_ABORT("HiOp remap is not ported to the new optimization API.");
+#endif
    }
    else if (opt_type == 2)
    {
       std::vector<ParFiniteElementSpace*> fes({});
-
-      Array<int> space_idx({-1});
-      Array<int> offsets({0, qspace_final.GetSize()});
-
-      BlockVector x_initial(u_interpolated, offsets);
-
       ComposedFunctional vol_func(remap::volume_f, remap::volume_df, qspace_final,
-                                  fes, space_idx);
+                                  fes, Array<int>({-1}));
       vol_func.SetComm(pmesh_final.GetComm());
-      vol_func.SetTarget(mass_0);
 
-      StackedSharedFunctional C(offsets.Last());
-      C.AddFunctional(vol_func);
       MassOperator mass(qspace_final);
-      PointwiseFermiDirac sigmoid(u_min, u_max);
-      Array<LegendreFunction*> legendre_funcs({&sigmoid});
-      Dykstra projector(pmesh_final.GetComm(), C, mass,
-                        legendre_funcs, offsets,
-                        u_min, u_max, atol, max_iter);
+      OptimizationProblem prob;
+      prob.RegisterField(u_interpolated.Size());
+      prob.SetFieldBounds(0, u_min, u_max, false);
+      prob.RegisterResponse(ResponseRole::Equality(mass_0), Array<int>({0}),
+                            &vol_func);
+      Vector dummy;
+      QuadraticResponse obj(pmesh_final.GetComm(), mass.GetGradient(dummy));
+      obj.SetShift(u_interpolated);
+      prob.RegisterResponse(ResponseRole::Objective(), Array<int>({0}), &obj);
+      prob.Finalize();
+
+      Dykstra projector(pmesh_final.GetComm(), mass, atol, max_iter);
       projector.SetAndersonAcceleration(anderson_window, anderson_beta);
-      u_final = u_interpolated;
-      projector.Project(u_final);
+      projector.SetOptimizationProblem(prob);
+      projector.Mult(u_interpolated, u_final);
    }
 
    // Report final masses.
@@ -622,6 +627,7 @@ void InterpolationRemap::Remap(std::function<real_t(const Vector &)> func,
    }
    else if (opt_type == 1)
    {
+#ifdef REMHOS_LEGACY_HIOP
       OptimizationSolver* optsolver = NULL;
       {
 #ifdef MFEM_USE_HIOP
@@ -653,34 +659,34 @@ void InterpolationRemap::Remap(std::function<real_t(const Vector &)> func,
       u_final = y_out;
 
       delete optsolver;
+#else
+      MFEM_ABORT("HiOp remap is not ported to the new optimization API.");
+#endif
    }
    else if (opt_type == 2)
    {
       QuadratureSpace qspace_final(&pmesh_final, pfes_final.GetMaxElementOrder()+2);
       std::vector<ParFiniteElementSpace*> fes({&pfes_final});
-
-      Array<int> space_idx({0});
-      Array<int> offsets({0, pfes_final.GetTrueVSize()});
-
-      BlockVector x_initial(u_interpolated.GetTrueVector(), offsets);
-
       ComposedFunctional vol_func(remap::volume_f, remap::volume_df, qspace_final,
-                                  fes, space_idx);
+                                  fes, Array<int>({0}));
       vol_func.SetComm(pmesh_final.GetComm());
-      vol_func.SetTarget(mass);
 
-      StackedSharedFunctional C(offsets.Last());
-      C.AddFunctional(vol_func);
+      MassOperator mass_op(pfes_final);
+      OptimizationProblem prob;
+      prob.RegisterField(u_interpolated.Size());
+      prob.SetFieldBounds(0, u_final_min, u_final_max, false);
+      prob.RegisterResponse(ResponseRole::Equality(mass), Array<int>({0}),
+                            &vol_func);
+      Vector dummy;
+      QuadraticResponse obj(pmesh_final.GetComm(), mass_op.GetGradient(dummy));
+      obj.SetShift(u_interpolated);
+      prob.RegisterResponse(ResponseRole::Objective(), Array<int>({0}), &obj);
+      prob.Finalize();
 
-      MassOperator mass(pfes_final);
-      PointwiseFermiDirac sigmoid(u_final_min, u_final_max);
-      Array<LegendreFunction*> legendre_funcs({&sigmoid});
-      Dykstra projector(u_interpolated.ParFESpace()->GetComm(), C, mass,
-                        legendre_funcs, offsets,
-                        u_final_min, u_final_max, atol, max_iter);
+      Dykstra projector(pmesh_final.GetComm(), mass_op, atol, max_iter);
       projector.SetAndersonAcceleration(anderson_window, anderson_beta);
-      u_final = u_interpolated;
-      projector.Project(u_final);
+      projector.SetOptimizationProblem(prob);
+      projector.Mult(u_interpolated, u_final);
    }
    else { MFEM_ABORT("Optimization type not implemented"); }
 
@@ -1096,6 +1102,7 @@ void InterpolationRemap::RemapHydro(const Vector &ind_rho_e_v_0,
    }
    else if (opt_type == 1)
    {
+#ifdef REMHOS_LEGACY_HIOP
       OptimizationSolver* optsolver = NULL;
       OptimizationSolver* optsolver_2 = NULL;
       {
@@ -1504,6 +1511,9 @@ void InterpolationRemap::RemapHydro(const Vector &ind_rho_e_v_0,
 
       delete optsolver;
       delete ot_prob;
+#else
+      MFEM_ABORT("HiOp remap is not ported to the new optimization API.");
+#endif
    }
    else if (opt_type == 2)
    {
@@ -1567,23 +1577,45 @@ void InterpolationRemap::RemapHydro(const Vector &ind_rho_e_v_0,
          }
       }
 
-      // Objective function: 0.5 * || u - u_initial ||^2
-      remap::RemapObjectiveFunctional remap_obj(qspace_final, fes, x_initial,
-                                                space_idx);
-      // Constraint
-      std::vector<std::unique_ptr<ComposedFunctional>> funcs(3 + remap_v*dim);
+      MassOperator mass_q(qspace_final),
+                   mass_h1(pfes_v_scalar_final);
+      MultiMassOperator mass;
+      mass.Append(mass_q);
+      mass.Append(mass_q);
+      mass.Append(mass_q);
+      if (remap_v) { for (int i=0; i<dim; i++) { mass.Append(mass_h1); } }
 
+      // min 0.5 || u - u_initial ||^2 subject to the conservation laws.
+      OptimizationProblem prob;
+      const int nf = offsets.Size() - 1;
+      Array<int> all_fields(nf);
+      for (int i=0; i<nf; i++)
+      {
+         all_fields[i] = i;
+         prob.RegisterField(x_initial.BlockSize(i));
+         prob.SetFieldBounds(i, x_min_final.GetBlock(i), x_max_final.GetBlock(i),
+                             false);
+      }
+      const BlockVector x_target(x_initial);
+      QuadraticResponse obj(pmesh_final.GetComm(),
+                            static_cast<BlockOperator&>(mass.GetGradient(x_initial)));
+      obj.SetShift(x_target);
+      prob.RegisterResponse(ResponseRole::Objective(), all_fields, &obj);
+
+      // Constraints
+      std::vector<std::unique_ptr<ComposedFunctional>> funcs(3 + remap_v*dim);
+      Array<real_t> targets(funcs.size());
       funcs[0] = std::make_unique<ComposedFunctional>(
                     remap::volume_f, remap::volume_df, qspace_final, fes, space_idx);
-      funcs[0]->SetTarget(volume_0);
+      targets[0] = volume_0;
       funcs[1] = std::make_unique<ComposedFunctional>(
                     remap::mass_f, remap::mass_df, qspace_final, fes, space_idx);
-      funcs[1]->SetTarget(mass_0);
+      targets[1] = mass_0;
       if (!remap_v) // use potential
       {
          funcs[2] = std::make_unique<ComposedFunctional>(
                        remap::potential_f, remap::potential_df, qspace_final, fes, space_idx);
-         funcs[2]->SetTarget(energy_0);
+         targets[2] = energy_0;
       }
       else
       {
@@ -1593,34 +1625,24 @@ void InterpolationRemap::RemapHydro(const Vector &ind_rho_e_v_0,
             [i](const Vector &x) { return remap::momentum_f(x, i); },
             [i](const Vector &x, Vector &g) { remap::momentum_df(x, g, i); },
             qspace_final, fes, space_idx);
-            funcs[3+i]->SetTarget(moment_0[i]);
+            targets[3+i] = moment_0[i];
          }
          funcs[2] = std::make_unique<ComposedFunctional>(
                        remap::energy_f, remap::energy_df, qspace_final, fes, space_idx);
-         funcs[2]->SetTarget(tot_en_0);
+         targets[2] = tot_en_0;
       }
-
-      StackedSharedFunctional C(offsets.Last());
-      for (auto &f : funcs)
+      for (int i=0; i<(int)funcs.size(); i++)
       {
-         f->SetComm(pmesh_final.GetComm());
-         C.AddFunctional(*f);
+         funcs[i]->SetComm(pmesh_final.GetComm());
+         prob.RegisterResponse(ResponseRole::Equality(targets[i]), all_fields,
+                               funcs[i].get());
       }
-      MassOperator mass_q(qspace_final),
-                   mass_h1(pfes_v_scalar_final);
-      MultiMassOperator mass;
-      mass.Append(mass_q);
-      mass.Append(mass_q);
-      mass.Append(mass_q);
-      if (remap_v) { for (int i=0; i<dim; i++) { mass.Append(mass_h1); } }
-      PointwiseFermiDirac sigmoid(x_min_final, x_max_final);
-      Array<LegendreFunction*> legendre_funcs({&sigmoid});
-      Array<int> dummy_offset({0, x_min_final.Size()});
-      Dykstra projector(pmesh_final.GetComm(), C, mass,
-                        legendre_funcs, dummy_offset,
-                        x_min_final, x_max_final, atol, max_iter);
+      prob.Finalize();
+
+      Dykstra projector(pmesh_final.GetComm(), mass, atol, max_iter);
       projector.SetAndersonAcceleration(anderson_window, anderson_beta);
-      if (!p_control) { projector.Project(x_initial); }
+      projector.SetOptimizationProblem(prob);
+      if (!p_control) { projector.Mult(x_target, x_initial); }
       else
       {
          // Two-stage pressure control.
@@ -1667,7 +1689,7 @@ void InterpolationRemap::RemapHydro(const Vector &ind_rho_e_v_0,
                          << "two-stage solve would be degenerate, using the plain "
                          << "conservation projection." << std::endl;
             }
-            projector.Project(x_initial);
+            projector.Mult(x_target, x_initial);
          }
          else
          {

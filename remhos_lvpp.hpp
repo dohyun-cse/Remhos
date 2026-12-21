@@ -1,153 +1,13 @@
 #ifndef REMHOS_LVPP_HPP
 #define REMHOS_LVPP_HPP
 #include "mfem.hpp"
-#include "remap.hpp"
-#include "legendre.hpp"
+#include "remap_dykstra.hpp"
+#include "remap_response.hpp"
 #include <vector>
 
 namespace mfem
 {
 
-inline real_t allreduce(MPI_Comm comm, real_t val, MPI_Op op)
-{
-   real_t recv;
-   MPI_Allreduce(&val, &recv, 1, MPITypeMap<real_t>::mpi_type, op, comm);
-   return recv;
-}
-
-// MPI-global Euclidean inner product of two distributed vectors.
-inline real_t GlobalDot(MPI_Comm comm, const Vector &a, const Vector &b)
-{
-   return allreduce(comm, a * b, MPI_SUM);
-}
-
-// Anderson acceleration (type II, Walker-Ni difference form) for a fixed-point
-// iteration x <- G(x). Given the current iterate x_k and g_k = G(x_k), Step()
-// returns the accelerated iterate, mixing the last m residual/iterate
-// differences by solving a small regularized least-squares problem. Inner
-// products are MPI-reduced, so it works on distributed vectors. History is
-// cleared by Restart() (e.g. when a safeguard rejects the step).
-class AndersonAccelerator
-{
-   MPI_Comm comm;
-   int m;             // window (max stored differences)
-   real_t beta;       // relaxation (1.0 = no damping)
-   real_t reg;        // relative Tikhonov regularization of the normal matrix
-   std::vector<Vector> dF, dG; // columns Delta f_i, Delta g_i (newest at back)
-   Vector f_prev, g_prev;
-   bool have_prev = false;
-public:
-   AndersonAccelerator(MPI_Comm comm_, int m_, real_t beta_ = 1.0,
-                       real_t reg_ = 1e-12)
-      : comm(comm_), m(m_), beta(beta_), reg(reg_) { }
-   void Restart() { dF.clear(); dG.clear(); have_prev = false; }
-   // x_next = accelerated update from x_k and g_k = G(x_k).
-   void Step(const Vector &x_k, const Vector &g_k, Vector &x_next);
-};
-
-
-class Dykstra
-{
-   MPI_Comm comm = MPI_COMM_NULL;
-   StackedFunctional &constraints;
-   StackedSharedFunctional *shared_constraints = nullptr;
-   MassOperator &mass;
-   const Vector &xmin;
-   const Vector &xmax;
-   Array<LegendreFunction*> legendre_funcs;
-   Array<int> offsets;
-   real_t tol;
-   int max_iter;
-   int max_linesearch = 30;
-   real_t c1 = 1e-03; // Armijo condition constant
-
-   bool enforce_sum_to_one = false;
-   Array<int> sum_to_one_idx_start;
-   int sum_to_one_block_size;
-
-   // Anderson acceleration of the outer fixed-point loop. Disabled when
-   // anderson_window == 0. The accelerated state is the full Dykstra state
-   // (psi and all correction vectors q_i); every AA step is safeguarded
-   // against the plain sweep, so it can only help.
-   int    anderson_window    = 5;
-   real_t anderson_beta      = 1.0;
-   bool   anderson_safeguard = true;
-   // Accelerate the full state (psi + all q_i) vs. psi only. Psi alone controls
-   // the constraint residual through MapLatent; the q_i keep adjusting at
-   // convergence, so including them makes AA chase the wrong residual.
-   bool   anderson_full_state = false;
-
-   // TODO: Remove this when the input format is finalized.
-   bool duplicated_velocity = false;
-   Array<int> velocity_idx_start;
-   Array<int> velocity_related_constraints;
-   Array<int> master_material_idx;
-   int velocity_block_size = 0;
-public:
-   Dykstra(MPI_Comm comm, StackedFunctional &constraints, MassOperator &mass,
-           Array<LegendreFunction*> &legendre_funcs_, Array<int> &offsets_,
-           const Vector &xmin, const Vector &xmax, real_t tol=1e-10, int max_iter=1000)
-      : comm(comm), constraints(constraints), mass(mass)
-      , xmin(xmin), xmax(xmax)
-      , legendre_funcs(legendre_funcs_), offsets(offsets_)
-      , tol(tol), max_iter(max_iter)
-   {
-      shared_constraints = dynamic_cast<StackedSharedFunctional*>(&constraints);
-   }
-   void SetAbsTol(real_t tol) { this->tol = tol; }
-   void SetMaxIter(int max_iter) { this->max_iter = max_iter; }
-   void EnforceSumToOne(const Array<int> &idx_start, const int block_size)
-   {
-      enforce_sum_to_one = true;
-      sum_to_one_idx_start = idx_start;
-      sum_to_one_block_size = block_size;
-   }
-
-   // Enable Anderson acceleration with the given window (0 disables it).
-   void SetAndersonAcceleration(int window, real_t beta = 1.0,
-                                bool safeguard = true)
-   {
-      anderson_window    = window;
-      anderson_beta      = beta;
-      anderson_safeguard = safeguard;
-   }
-
-   // TODO: Remove this after the input format is finalized.
-   void SetDuplicatedVelocity(Array<int> &velocity_starting_index,
-                              Array<int> &velocity_related_constraints_index,
-                              Array<int> &master_material_index,
-                              int velocity_block_size)
-   {
-      duplicated_velocity = true;
-      velocity_idx_start = velocity_starting_index;
-      velocity_related_constraints = velocity_related_constraints_index;
-      master_material_idx = master_material_index;
-      this->velocity_block_size = velocity_block_size;
-   }
-
-   // Dykstra projection with Bregman divergence
-   // At each iteration, we project onto the tangent plane of each constraint
-   // psi_k = inv_sigmoid(Project_{k mod N}(sigmoid(psi_{k-1} + q_{k mod N})))
-   // q_{k mod N} = psi_{k-1} + q_{k - N mod N} - psi_k
-   // where Project_k is the projection onto the k-th constraint (tangent plane)
-   void Project(Vector &projected_x);
-private:
-   void ProjectSumToOne(Vector &psi, Vector &qi);
-
-   void Project(const Functional &con, Vector &psi, const Vector &grad,
-                const real_t targ, Vector &psi_aux, Vector &projected_x);
-
-   void MapLatent(const Vector &psi_,
-                  const Vector &xmin_,
-                  const Vector &xmax_,
-                  Vector &x_);
-
-   void MapPrimal(const Vector &x_,
-                  const Vector &xmin_,
-                  const Vector &xmax_,
-                  Vector &psi_);
-
-};
 namespace remap
 {
 /// @brief Conservation functionals in the (eta, rho, p, v) variables, i.e. with
@@ -305,29 +165,27 @@ private:
    const bool remap_v;
    const Options opts;
 
-   // With the energy at the quadrature points, size_e == size_qf; it is kept
-   // as a separate name only to mark the energy blocks.
-   const int size_qf, size_e, size_v1;
-   const int num_vars;               // per material: 3 + dim*remap_v
-   int per_mat_e, per_mat_p;
-   Array<int> space_idx_e, space_idx_p;
-   Array<int> blk_e, blk_p;          // per-material block sizes
+   const int size_qf, size_v1;
+   const int num_vel;                // dim if remap_v, else 0
+   const int per_mat;                // per material in Solve: [eta, rho, e, v]
+   // Fields of the problem: per material (eta, rho, p), the shared velocity
+   // components, then e per material. Stage 1 is the leading fields and stage
+   // 2 the trailing ones, so each is a contiguous part of the state.
+   // (eta_k, rho_k, p_k) = 3k, 3k+1, 3k+2; v_d = iv + d; e_k = ie + k
+   const int iv, ie;
    std::vector<ParFiniteElementSpace*> fes;
 
-   /// Stage 1: project (eta, rho, p, v). Returns the p-layout solution.
-   void SolveStage1(const Vector &x_min, const Vector &x_max,
-                    const std::vector<Vector> &p_min,
-                    const std::vector<Vector> &p_max,
-                    const Vector &volume_0, const Vector &mass_0,
-                    const Vector &energy_0, const Vector &moment_0,
-                    const Vector &x_interp, Vector &xp);
+   /// Stage 1: project (eta, rho, p, v), the leading fields of @a X.
+   void SolveStage1(const OptimizationProblem &prob, const Array<int> &funcs,
+                    BlockVector &X, const std::vector<Vector> &p_min,
+                    const std::vector<Vector> &p_max);
 
    /// Stage 2: project e with (eta, rho, v) frozen at their stage-1 values.
-   void SolveStage2(const Vector &x_min, const Vector &x_max,
-                    const std::vector<Vector> &p_min,
-                    const std::vector<Vector> &p_max,
-                    const Vector &energy_0, const Vector &xp,
-                    const Vector &e_interp, Vector &x);
+   /// Sets the energy box in @a lo, @a hi and the target in @a Xt.
+   void SolveStage2(const OptimizationProblem &prob, const Array<int> &funcs,
+                    BlockVector &X, BlockVector &lo, BlockVector &hi,
+                    BlockVector &Xt, const std::vector<Vector> &p_min,
+                    const std::vector<Vector> &p_max, const Vector &e_interp);
 };
 
 }

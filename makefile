@@ -51,7 +51,7 @@ PREFIX = ./bin
 INSTALL = /usr/bin/install
 
 # Use the MFEM build directory
-MFEM_DIR = ../mfem_remap
+MFEM_DIR = ../mfem-opt-api/build-base+gslib+hiop
 CONFIG_MK = $(MFEM_DIR)/config/config.mk
 TEST_MK = $(MFEM_DIR)/config/test.mk
 # Use the MFEM install directory
@@ -95,7 +95,12 @@ ifneq ($(REMHOS_DEBUG),$(MFEM_DEBUG))
 endif
 
 REMHOS_FLAGS = $(CPPFLAGS) $(CXXFLAGS) $(MFEM_INCFLAGS)
-REMHOS_LIBS = $(MFEM_LIBS)
+# CMake build: also the source tree, for general/ and miniapps/ headers
+ifneq ($(MFEM_SOURCE_DIR),)
+   REMHOS_FLAGS += -I$(MFEM_SOURCE_DIR)
+endif
+# macOS: the Accelerate framework path cannot be linked as a file
+REMHOS_LIBS = $(patsubst %/Accelerate.framework,-framework Accelerate,$(MFEM_LIBS))
 
 ifeq ($(REMHOS_DEBUG),YES)
    REMHOS_FLAGS += -DREMHOS_DEBUG
@@ -105,15 +110,15 @@ LIBS = $(strip $(REMHOS_LIBS) $(LDFLAGS))
 CCC  = $(strip $(CXX) $(REMHOS_FLAGS))
 Ccc  = $(strip $(CC) $(CFLAGS) $(GL_OPTS))
 
+# remhos_HiOp.cpp and remhos_HydroPressureHiOp.cpp use the old optimization
+# API and are not built; see REMHOS_LEGACY_HIOP in remhos_gslib.cpp.
 SOURCE_FILES = remhos.cpp remhos_tools.cpp remhos_lo.cpp remhos_ho.cpp \
-  remhos_fct.cpp remhos_mono.cpp remhos_sync.cpp remhos_gslib.cpp remhos_lvpp.cpp remhos_HiOp.cpp \
-  remhos_HydroPressureHiOp.cpp remap.cpp \
+  remhos_fct.cpp remhos_mono.cpp remhos_sync.cpp remhos_gslib.cpp remhos_lvpp.cpp remap.cpp remap_response.cpp remap_dykstra.cpp \
 	polyclip.cpp legendre.cpp
 OBJECT_FILES1 = $(SOURCE_FILES:.cpp=.o)
 OBJECT_FILES = $(OBJECT_FILES1:.c=.o)
 HEADER_FILES = remhos_tools.hpp remhos_lo.hpp remhos_ho.hpp remhos_fct.hpp \
-  remhos_mono.hpp remhos_sync.hpp remhos_gslib.hpp remhos_lvpp.hpp remhos_HiOp.hpp \
-  remhos_HydroPressureHiOp.hpp remap.hpp \
+  remhos_mono.hpp remhos_sync.hpp remhos_gslib.hpp remhos_lvpp.hpp remap.hpp remap_response.hpp remap_dykstra.hpp \
 	polyclip.hpp legendre.hpp
 
 # Targets

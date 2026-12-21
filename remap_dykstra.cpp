@@ -266,7 +266,7 @@ void BregmanDykstra::MultMV(const MultiVector &x0, MultiVector &x) const
       return;
    }
    real_t target = std::max(rel_tol * initial_norm, abs_tol);
-   const real_t inner_tol = 1e-2 * target;
+   const real_t inner_tol = 0.1 * target;
 
    q.resize(num_constraints);
    for (MultiVector &qk : q)
@@ -296,17 +296,10 @@ void BregmanDykstra::MultMV(const MultiVector &x0, MultiVector &x) const
       q_sum[k] = 0.0;
    }
 
-   // Anderson state: psi, or with aa_full_state the corrections q on the
-   // fields of their constraints (zero elsewhere); aa_x references these
-   // blocks, aa_w and aa_g hold copies
+   // Anderson state: the corrections q on the fields of their constraints;
+   // aa_x references these blocks, aa_w and aa_g hold copies
    const bool use_aa = aa_window > 0;
-   const bool full = use_aa && aa_full_state;
    MultiVector aa_x, aa_w, aa_g;
-   if (full)
-   {
-      psi0.SetSizes(field_sizes);
-      for (int i=0; i<num_fields; i++) { psi0[i] = psi[i]; }
-   }
    // psi = psi_0 - sum_k q_k, invariant under the plain sweep
    auto psi_from_q = [&]()
    {
@@ -317,13 +310,10 @@ void BregmanDykstra::MultMV(const MultiVector &x0, MultiVector &x) const
       }
       for (int k=0; k<ns; k++) { psi[sum_fields[k]] -= q_sum[k]; }
    };
-   if (use_aa && !full)
+   if (use_aa)
    {
-      aa_x.SetNumBlocks(num_fields);
-      for (int i=0; i<num_fields; i++) { aa_x.MakeRef(i, psi[i]); }
-   }
-   if (full)
-   {
+      psi0.SetSizes(field_sizes);
+      for (int i=0; i<num_fields; i++) { psi0[i] = psi[i]; }
       int nb = ns;
       for (int k=0; k<num_constraints; k++)
       { nb += problem->GetConstraintFieldIds(k).Size(); }
@@ -335,11 +325,8 @@ void BregmanDykstra::MultMV(const MultiVector &x0, MultiVector &x) const
          { aa_x.MakeRef(b++, q[k][i]); }
       }
       for (int k=0; k<ns; k++) { aa_x.MakeRef(b++, q_sum[k]); }
-   }
-   if (use_aa)
-   {
-      Array<int> sizes(aa_x.NumBlocks());
-      for (int b=0; b<sizes.Size(); b++) { sizes[b] = aa_x[b].Size(); }
+      Array<int> sizes(nb);
+      for (int i=0; i<nb; i++) { sizes[i] = aa_x[i].Size(); }
       aa_w.SetSizes(sizes);
       aa_g.SetSizes(sizes);
    }
@@ -378,7 +365,7 @@ void BregmanDykstra::MultMV(const MultiVector &x0, MultiVector &x) const
       }
       if (ns > 0)
       {
-         ProjectSumToOne(x_lo, x_hi, inner_tol, true, false);
+         ProjectSumToOne(x_lo, x_hi, inner_tol, true);
          to_primal();
       }
       norm_c = residual();
@@ -390,9 +377,9 @@ void BregmanDykstra::MultMV(const MultiVector &x0, MultiVector &x) const
          const real_t plain = norm_c;
          copy(aa_x, aa_g);
          acc.StepMV(aa_w, aa_g, aa_x);
-         if (full) { psi_from_q(); }
+         psi_from_q();
          // the mixed psi leaves the sum-to-one set; project it back
-         if (ns > 0) { ProjectSumToOne(x_lo, x_hi, inner_tol, false, full); }
+         if (ns > 0) { ProjectSumToOne(x_lo, x_hi, inner_tol, false); }
          to_primal();
          const real_t cand = residual();
          if (!aa_safeguard || cand < plain)
@@ -404,7 +391,7 @@ void BregmanDykstra::MultMV(const MultiVector &x0, MultiVector &x) const
          {
             // keep the plain sweep, and the history unless the step blew up
             copy(aa_g, aa_x);
-            if (full) { psi_from_q(); }
+            psi_from_q();
             to_primal();
             norm_c = plain;
             if (!std::isfinite(cand) || cand > 1e3*plain) { acc.Restart(); }
@@ -435,8 +422,7 @@ void BregmanDykstra::MultMV(const MultiVector &x0, MultiVector &x) const
 
 void BregmanDykstra::ProjectSumToOne(const Array<const Vector*> &lo,
                                      const Array<const Vector*> &hi,
-                                     real_t tol, bool step,
-                                     bool keep_invariant) const
+                                     real_t tol, bool step) const
 {
    // f(lam) = sum_k x_k(y_k - lam) - 1 is nonincreasing; y = psi (+ q_sum)
    const int ns = sum_fields.Size(), n = field_sizes[sum_fields[0]];
@@ -516,7 +502,7 @@ void BregmanDykstra::ProjectSumToOne(const Array<const Vector*> &lo,
       {
          p[k][d] = y[k] - lam;
          if (step) { qs[k][d] = lam; }
-         else if (keep_invariant) { qs[k][d] += lam; }
+         else { qs[k][d] += lam; }
       }
    }
 }
@@ -710,10 +696,10 @@ void BregmanDykstra::SetOptimizationProblem(const OptimizationProblem &prob)
 }
 
 void BregmanDykstra::SetAndersonAcceleration(int m, real_t beta,
-                                             bool safeguard, bool full_state)
+                                             bool safeguard)
 {
    aa_window = m; aa_beta = beta;
-   aa_safeguard = safeguard; aa_full_state = full_state;
+   aa_safeguard = safeguard;
 }
 
 } // namespace mfem

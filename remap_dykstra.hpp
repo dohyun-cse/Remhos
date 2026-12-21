@@ -70,21 +70,19 @@ class BregmanDykstra : public OptimizationSolver
    real_t entropy_tol = 1e-12;
 
    // Anderson acceleration of the outer sweep (window 0 disables). A step is
-   // kept only if it lowers ||c(x) - t|| below the plain sweep's. By default
-   // (full_state) the corrections q are mixed, on the fields of each
-   // constraint, and psi = psi_0 - sum q, which keeps the limit the Bregman
-   // projection of x0; otherwise psi alone is mixed, which drifts from it.
+   // kept only if it lowers ||c(x) - t|| below the plain sweep's. The
+   // corrections q are mixed, on the fields of each constraint, and
+   // psi = psi_0 - sum q, which keeps the limit the Bregman projection of x0.
    int aa_window = 5;
    real_t aa_beta = 1.0;
    bool aa_safeguard = true;
-   bool aa_full_state = true;
 
    mutable std::vector<MultiVector> q; // one correction per constraint
    mutable MultiVector psi, psi_prev, psi_aux, dc, grad;
 
    Array<int> sum_fields;      // fields with sum_k x_k = 1, dofwise
    mutable MultiVector q_sum;  // its correction, one block per sum field
-   mutable MultiVector psi0; // initial psi, with Anderson full_state
+   mutable MultiVector psi0; // initial psi, for Anderson
 
    /// Global sum_i <a_i, b_i> over the fields.
    real_t DotMV(const MultiVector &a, const MultiVector &b) const;
@@ -97,11 +95,11 @@ class BregmanDykstra : public OptimizationSolver
                     real_t tol, MultiVector &x) const;
    /** Shift psi on the sum fields by -lambda, dofwise, so that the x(psi)
        sum to one. With @a step, psi + q_sum is projected and q_sum is set to
-       lambda (the Dykstra step); otherwise psi itself is projected, and with
-       @a keep_invariant lambda is added to q_sum. */
+       lambda (the Dykstra step); otherwise psi itself is projected and
+       lambda is added to q_sum. */
    void ProjectSumToOne(const Array<const Vector*> &lo,
                         const Array<const Vector*> &hi, real_t tol,
-                        bool step, bool keep_invariant) const;
+                        bool step) const;
    /// Global max over the dofs of |sum_k x_k - 1| on the sum fields.
    real_t SumViolation(const MultiVector &x) const;
 public:
@@ -125,9 +123,9 @@ public:
    void EnforceSumToOne(const Array<int> &fields) { sum_fields = fields; }
 
    /// Anderson acceleration with window @a m (0 disables) and relaxation
-   /// @a beta; see the members above for @a safeguard and @a full_state.
+   /// @a beta; see the members above for @a safeguard.
    void SetAndersonAcceleration(int m, real_t beta = 1.0,
-                                bool safeguard = true, bool full_state = true);
+                                bool safeguard = true);
 
    void Mult(const Vector &xt, Vector &x) const override;
 

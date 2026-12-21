@@ -66,7 +66,8 @@ void QuadratureLinearForm::Mult(const Vector &q, Vector &y) const
    else { R->MultTranspose(E_vec, y); }
 }
 
-void IntegralFunctionalBase::Interpolate(const MultiVector &X, MultiVector &Xq_) const
+void IntegralFunctionalBase::Interpolate(const MultiVector &X,
+                                         MultiVector &Xq_) const
 {
    const int n = NumVariables();
    MFEM_VERIFY(X.NumBlocks() == n, "Expected " << n << " input blocks.");
@@ -83,7 +84,8 @@ void IntegralFunctionalBase::Interpolate(const MultiVector &X, MultiVector &Xq_)
    }
 }
 
-void IntegralFunctionalBase::InterpolateTranspose(const MultiVector &DFq_, MultiVector &DF) const
+void IntegralFunctionalBase::InterpolateTranspose(const MultiVector &DFq_,
+                                                  MultiVector &DF) const
 {
    const int n = NumVariables();
    DF.SetNumBlocks(n);
@@ -149,5 +151,30 @@ void IntegralFunctionalBase::SetFESpace(int i, const FiniteElementSpace &fes)
    sizes[i] = fes.GetTrueVSize();
    SetSizes(sizes);
 }
+
+void IntegralFunctionalBase::Gradient::Mult(const Vector &x, Vector &y) const
+{
+   MFEM_VERIFY(x.Size() == width && y.Size() == width, "Wrong size.");
+   const MultiVector X(const_cast<Vector&>(x), J.InputSizes());
+   MultiVector DF(y, J.InputSizes());
+   J.EvalDerivative(X, DF);
+   y.SyncMemory(DF[J.NumVariables() - 1]); // the blocks alias y
+}
+
+Array<int> IntegralFunctionalBase::QuadratureSizes(const QuadratureSpace &qs,
+                                                   int n)
+{
+   Array<int> sizes(n);
+   sizes = qs.GetSize();
+   return sizes;
+}
+
+real_t IntegralFunctionalBase::Integrate(const Vector &fq) const
+{
+   return GlobalSum(qspace.GetWeights() * fq);
+}
+
+std::shared_ptr<Operator> IntegralFunctionalBase::Derivative() const
+{ return std::make_shared<Gradient>(*this); }
 
 } // namespace mfem

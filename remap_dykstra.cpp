@@ -673,4 +673,47 @@ void BregmanDykstra::MapDual(const Vector &psi, const Vector *lo,
    { xd[i] = FermiDiracDual(pd[i], ld[i], hd[i], tol); });
 }
 
+real_t allreduce(MPI_Comm comm, real_t val, MPI_Op op)
+{
+   real_t recv;
+   MPI_Allreduce(&val, &recv, 1, MPITypeMap<real_t>::mpi_type, op, comm);
+   return recv;
+}
+
+real_t GlobalDot(MPI_Comm comm, const Vector &a, const Vector &b)
+{
+   return allreduce(comm, a * b, MPI_SUM);
+}
+
+void AndersonAccelerator::Step(const Vector &x_k, const Vector &g_k,
+                               Vector &x_next)
+{
+   const MultiVector X(x_k), G(g_k);
+   MultiVector Y(x_next);
+   StepMV(X, G, Y);
+}
+
+void BregmanDykstra::SetRiesz(int i, const Operator *op, bool own)
+{
+   MFEM_VERIFY(i >= 0 && i < num_fields, "invalid field index");
+   if (own) { riesz[i].reset(op); }
+   else { riesz[i].reset(op, [](const Operator*) {}); }
+}
+
+void BregmanDykstra::SetOptimizationProblem(const OptimizationProblem &prob)
+{
+   MFEM_VERIFY(prob.GetFieldSizes().Size() == num_fields,
+               "problem has " << prob.GetFieldSizes().Size()
+               << " fields, expected " << num_fields);
+   problem = &prob;
+   field_sizes = prob.GetFieldSizes();
+}
+
+void BregmanDykstra::SetAndersonAcceleration(int m, real_t beta,
+                                             bool safeguard, bool full_state)
+{
+   aa_window = m; aa_beta = beta;
+   aa_safeguard = safeguard; aa_full_state = full_state;
+}
+
 } // namespace mfem

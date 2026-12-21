@@ -196,5 +196,195 @@ real_t MassOperator::DistanceSquaredTo(const Vector &x, const Vector &y) const
    return result;
 }
 
+real_t kkt_res(const BlockVector &x,
+               const BlockVector &xmin, const BlockVector &xmax,
+               const BlockVector &g, const real_t tol)
+{
+   real_t res = 0.0;
+   for (int iblock = 0; iblock < x.NumBlocks(); iblock++)
+   {
+      const Vector &x_block = x.GetBlock(iblock);
+      const Vector &xmin_block = xmin.GetBlock(iblock);
+      const Vector &xmax_block = xmax.GetBlock(iblock);
+      const Vector &g_block = g.GetBlock(iblock);
+      if (xmin_block.Size() == 0)
+      {
+         for (auto &gval : g_block)
+         {
+            res += std::min(abs(gval), 1.0);
+         }
+         continue;
+      }
+      for (int i = 0; i < x_block.Size(); i++)
+      {
+         real_t gval = g_block[i];
+         if (x_block[i] < xmin_block[i] + tol && g_block[i] > 0.0)
+         {
+            gval = 0.0;
+         }
+         if (x_block[i] > xmax_block[i] - tol && g_block[i] < 0.0)
+         {
+            gval = 0.0;
+         }
+         res += std::min(abs(gval), 1.0);
+      }
+   }
+   return res;
+}
+
+std::vector<FiniteElementSpace*> par2normal(
+   std::vector<ParFiniteElementSpace*> &par_spaces)
+{
+   std::vector<FiniteElementSpace*> fespaces(0);
+   for (auto &p : par_spaces) { fespaces.push_back(p); }
+   return fespaces;
+}
+
+std::vector<Vector*> ToRawPtrVector(const std::vector<Vector> &v)
+{
+   std::vector<Vector*> raw_ptrs;
+   for (const auto &vec : v) { raw_ptrs.push_back(const_cast<Vector*>(&vec)); }
+   return raw_ptrs;
+}
+
+void VecQF2QF(const QuadratureFunction &qf_vec,
+              const int comp,
+              QuadratureFunction &qf)
+{
+   MFEM_VERIFY(qf_vec.GetSpace() == qf.GetSpace(),
+               "QuadratureFunction spaces do not match.");
+   MFEM_VERIFY(qf_vec.GetVDim() > comp,
+               "QuadratureFunction dimension is smaller than component index.");
+   MFEM_VERIFY(qf.GetVDim() == 1,
+               "QuadratureFunction vector dimension is not 1.");
+   const int dim = qf_vec.GetVDim();
+   const int N = qf_vec.GetSpace()->GetSize();
+   const real_t *qf_vec_data = qf_vec.GetData();
+   real_t *qf_data = qf.GetData();
+   for (int i=comp, j=0; j<N; i+=dim, j++)
+   {
+      qf_data[j] = qf_vec_data[i];
+   }
+}
+
+void QF2VecQF(const QuadratureFunction &qf,
+              const int comp,
+              QuadratureFunction &qf_vec)
+{
+   MFEM_VERIFY(qf_vec.GetSpace() == qf.GetSpace(),
+               "QuadratureFunction spaces do not match.");
+   MFEM_VERIFY(qf_vec.GetVDim() > comp,
+               "QuadratureFunction dimension is smaller than component index.");
+   MFEM_VERIFY(qf.GetVDim() == 1,
+               "QuadratureFunction vector dimension is not 1.");
+   const int dim = qf_vec.GetVDim();
+   const int N = qf_vec.GetSpace()->GetSize();
+   real_t *qf_vec_data = qf_vec.GetData();
+   const real_t *qf_data = qf.GetData();
+   for (int i=comp, j=0; j<N; i+=dim, j++)
+   {
+      qf_vec_data[i] = qf_data[j];
+   }
+}
+
+void MassOperator::Mult(const Vector &x, Vector &y) const
+{
+   y.SetSize(height);
+   M->Mult(x, y);
+}
+
+void MassOperator::Riesz(const Vector &x, Vector &y) const
+{
+   y.SetSize(height);
+   M_inv->Mult(x, y);
+}
+
+real_t MassOperator::DistanceTo(const Vector &x, const Vector &y) const
+{
+   return std::sqrt(DistanceSquaredTo(x, y));
+}
+
+real_t remap::volume_f(const Vector &u)
+{ return u[0]; }
+
+void remap::volume_df(const Vector &u, Vector &grad_u)
+{
+   grad_u.SetSize(u.Size()); grad_u = 0.0;
+   grad_u[0] = 1.0;
+}
+
+real_t remap::mass_f(const Vector &u)
+{ return u[0]*u[1]; }
+
+void remap::mass_df(const Vector &u, Vector &grad_u)
+{
+   grad_u.SetSize(u.Size()); grad_u = 0.0;
+   grad_u[0] = u[1];
+   grad_u[1] = u[0];
+}
+
+real_t remap::potential_f(const Vector &u)
+{ return u[0]*u[1]*u[2]; }
+
+void remap::potential_df(const Vector &u, Vector &grad_u)
+{
+   grad_u.SetSize(u.Size()); grad_u = 0.0;
+   grad_u[0] = u[1]*u[2];
+   grad_u[1] = u[0]*u[2];
+   grad_u[2] = u[0]*u[1];
+
+}
+
+real_t remap::energy_f(const Vector &u)
+{
+   MFEM_ASSERT(u.Size() > 3,
+               "energy_f: Energy functional requires at least 4 components: [eta, rho, e, v1, v2, ...]");
+   real_t energy = u[2];
+   for (int i=3; i<u.Size(); i++) { energy += u[i]*u[i]*0.5; }
+   return u[0]*u[1]*energy;
+}
+
+void remap::energy_df(const Vector &u, Vector &grad_u)
+{
+   MFEM_ASSERT(u.Size() > 3,
+               "energy_df: Energy functional requires at least 4 components: [eta, rho, e, v1, v2, ...]");
+   grad_u.SetSize(u.Size()); grad_u = 0.0;
+   real_t potential = u[2];
+   real_t kinetic_energy = 0.0;
+   for (int i=3; i<u.Size(); i++) { kinetic_energy += u[i]*u[i]*0.5; }
+   real_t energy = potential + kinetic_energy;
+   real_t mass = u[0]*u[1];
+   grad_u[0] = u[1]*energy;
+   grad_u[1] = u[0]*energy;
+   grad_u[2] = u[0]*u[1];
+   for (int i=3; i<u.Size(); i++)
+   {
+      grad_u[i] = mass*u[i];
+   }
+}
+
+real_t remap::momentum_f(const Vector &u, const int comp)
+{
+   MFEM_ASSERT(u.Size() > 3,
+               "momentum_f: Momentum functional requires at least 4 components: [eta, rho, e, v1, v2, ...]");
+   return u[0]*u[1]*u[3+comp];
+}
+
+void remap::momentum_df(const Vector &u, Vector &grad_u, const int comp)
+{
+   MFEM_ASSERT(u.Size() > 3,
+               "momentum_df: Momentum functional requires at least 4 components: [eta, rho, e, v1, v2, ...]");
+   grad_u.SetSize(u.Size()); grad_u = 0.0;
+   grad_u[0] = u[1]*u[3+comp];
+   grad_u[1] = u[0]*u[3+comp];
+   grad_u[3+comp] = u[0]*u[1];
+}
+
+real_t MappedGridFunctionCoefficient::Eval(ElementTransformation &T,
+                                           const IntegrationPoint &ip)
+{
+   return F(GridFunctionCoefficient::Eval(T, ip), T, ip);
+}
+
 } // namespace mfem
 

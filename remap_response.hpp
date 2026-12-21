@@ -62,25 +62,13 @@ private:
          : Operator(J_.InputSizes().Sum(), J_.InputSizes().Sum()), J(J_) {}
       void MultMV(const MultiVector &X, MultiVector &DF) const override
       { J.EvalDerivative(X, DF); }
-      void Mult(const Vector &x, Vector &y) const override
-      {
-         MFEM_VERIFY(x.Size() == width && y.Size() == width, "Wrong size.");
-         const MultiVector X(const_cast<Vector&>(x), J.InputSizes());
-         MultiVector DF(y, J.InputSizes());
-         J.EvalDerivative(X, DF);
-         y.SyncMemory(DF[J.NumVariables() - 1]); // the blocks alias y
-      }
+      void Mult(const Vector &x, Vector &y) const override;
    };
 
    std::vector<const FiniteElementSpace*> fespaces; // null: quadrature
    mutable std::map<const FiniteElementSpace*, FEData> fe_data;
 
-   static Array<int> QuadratureSizes(const QuadratureSpace &qs, int n)
-   {
-      Array<int> sizes(n);
-      sizes = qs.GetSize();
-      return sizes;
-   }
+   static Array<int> QuadratureSizes(const QuadratureSpace &qs, int n);
 
 protected:
    QuadratureSpace &qspace;
@@ -94,10 +82,7 @@ protected:
    void InterpolateTranspose(const MultiVector &DFq_, MultiVector &DF) const;
 
    /// Return sum_q w_q fq_q, summed over all MPI ranks.
-   real_t Integrate(const Vector &fq) const
-   {
-      return GlobalSum(qspace.GetWeights() * fq);
-   }
+   real_t Integrate(const Vector &fq) const;
 
    /// X -> DF, the dual vector of each variable; see Interpolate() and
    /// InterpolateTranspose().
@@ -115,8 +100,7 @@ public:
    /** @brief The derivative operator; MultMV() maps the input blocks to the
        dual vector blocks. It refers to this functional, which must outlive
        it, and has the input sizes current when it is requested. */
-   std::shared_ptr<Operator> Derivative() const override
-   { return std::make_shared<Gradient>(*this); }
+   std::shared_ptr<Operator> Derivative() const override;
 };
 
 /** @brief IntegralFunctionalBase with the pointwise integrand @a Integrand.

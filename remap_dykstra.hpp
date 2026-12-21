@@ -8,18 +8,10 @@
 namespace mfem
 {
 
-inline real_t allreduce(MPI_Comm comm, real_t val, MPI_Op op)
-{
-   real_t recv;
-   MPI_Allreduce(&val, &recv, 1, MPITypeMap<real_t>::mpi_type, op, comm);
-   return recv;
-}
+real_t allreduce(MPI_Comm comm, real_t val, MPI_Op op);
 
 // MPI-global Euclidean inner product of two distributed vectors.
-inline real_t GlobalDot(MPI_Comm comm, const Vector &a, const Vector &b)
-{
-   return allreduce(comm, a * b, MPI_SUM);
-}
+real_t GlobalDot(MPI_Comm comm, const Vector &a, const Vector &b);
 
 // Anderson acceleration (type II, Walker-Ni difference form) for a fixed-point
 // iteration x <- G(x). Given the current iterate x_k and g_k = G(x_k),
@@ -51,12 +43,7 @@ public:
    void StepMV(const MultiVector &x_k, const MultiVector &g_k,
                MultiVector &x_next);
    // Single-block version of StepMV().
-   void Step(const Vector &x_k, const Vector &g_k, Vector &x_next)
-   {
-      const MultiVector X(x_k), G(g_k);
-      MultiVector Y(x_next);
-      StepMV(X, G, Y);
-   }
+   void Step(const Vector &x_k, const Vector &g_k, Vector &x_next);
 };
 
 /** @brief Bregman-Dykstra projection onto the constraints of an
@@ -125,21 +112,9 @@ public:
 #endif
 
    /// Riesz map of field @a i, e.g. the inverse mass; owned if @a own.
-   void SetRiesz(int i, const Operator *op, bool own = true)
-   {
-      MFEM_VERIFY(i >= 0 && i < num_fields, "invalid field index");
-      if (own) { riesz[i].reset(op); }
-      else { riesz[i].reset(op, [](const Operator*) {}); }
-   }
+   void SetRiesz(int i, const Operator *op, bool own = true);
 
-   void SetOptimizationProblem(const OptimizationProblem &prob) override
-   {
-      MFEM_VERIFY(prob.GetFieldSizes().Size() == num_fields,
-                  "problem has " << prob.GetFieldSizes().Size()
-                  << " fields, expected " << num_fields);
-      problem = &prob;
-      field_sizes = prob.GetFieldSizes();
-   }
+   void SetOptimizationProblem(const OptimizationProblem &prob) override;
 
    void SetEntropyTol(real_t tol) { entropy_tol = tol; }
 
@@ -152,11 +127,7 @@ public:
    /// Anderson acceleration with window @a m (0 disables) and relaxation
    /// @a beta; see the members above for @a safeguard and @a full_state.
    void SetAndersonAcceleration(int m, real_t beta = 1.0,
-                                bool safeguard = true, bool full_state = true)
-   {
-      aa_window = m; aa_beta = beta;
-      aa_safeguard = safeguard; aa_full_state = full_state;
-   }
+                                bool safeguard = true, bool full_state = true);
 
    void Mult(const Vector &xt, Vector &x) const override;
 

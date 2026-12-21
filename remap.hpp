@@ -153,41 +153,6 @@ inline void QF2VecQF(const QuadratureFunction &qf,
 }
 
 
-class QuadratureDomainLFIntegrator : public LinearFormIntegrator
-{
-private:
-   QuadratureFunction qf;
-   const QuadratureSpace *qspace;
-   FiniteElementSpace *fespace;
-   mutable Vector qvals;
-   std::vector<std::vector<std::unique_ptr<DenseMatrix>>> dof2q;
-public:
-   QuadratureDomainLFIntegrator(const QuadratureFunction &qf,
-                                FiniteElementSpace &fes);
-
-   void AssembleRHSElementVect(const FiniteElement &el,
-                               ElementTransformation &Tr,
-                               Vector &elvect) override;
-};
-
-// QuadratureFunction to dual vector, <qf, v> = \int qf v dx
-// The returned vector is a T-vector in dual space.
-class QuadratureLinearForm : public Operator
-{
-private:
-   QuadratureSpace &qspace;
-   FiniteElementSpace &fespace;
-   // Mapping from dof 2 quadrature points
-   // [max fe order]x[max ir order]
-   std::vector<std::vector<std::unique_ptr<DenseMatrix>>> dof2q;
-   mutable Vector Q_vec; // quadrature vector
-   mutable Vector L_vec; // subdomain vector
-   bool parallel;
-public:
-   QuadratureLinearForm(QuadratureSpace &qs, FiniteElementSpace &fes);
-
-   void Mult(const Vector &x, Vector &y) const override;
-};
 
 // // A matrix operator that represents a collection of vectors as column of a matrix.
 // // For parallel use, each processor owns a part of each column vector.
@@ -577,91 +542,6 @@ public:
 private:
    mutable std::vector<Vector> aux;
 };
-
-namespace remap
-{
-/// @brief A collection of conservative quantities that are considered in remap problems.
-
-/// @brief int eta dx
-inline real_t volume_f(const Vector &u) { return u[0]; }
-inline void volume_df(const Vector &u, Vector &grad_u)
-{
-   grad_u.SetSize(u.Size()); grad_u = 0.0;
-   grad_u[0] = 1.0;
-}
-
-/// @brief int eta * rho dx
-inline real_t mass_f(const Vector &u) { return u[0]*u[1]; }
-inline void mass_df(const Vector &u, Vector &grad_u)
-{
-   grad_u.SetSize(u.Size()); grad_u = 0.0;
-   grad_u[0] = u[1];
-   grad_u[1] = u[0];
-}
-
-/// @brief int eta * rho * e dx
-inline real_t potential_f(const Vector &u) { return u[0]*u[1]*u[2]; }
-inline void potential_df(const Vector &u, Vector &grad_u)
-{
-   grad_u.SetSize(u.Size()); grad_u = 0.0;
-   grad_u[0] = u[1]*u[2];
-   grad_u[1] = u[0]*u[2];
-   grad_u[2] = u[0]*u[1];
-
-}
-
-/// @brief int eta * rho * e + 0.5 * eta * rho * |v|^2 dx
-inline real_t energy_f(const Vector &u)
-{
-   MFEM_ASSERT(u.Size() > 3,
-               "energy_f: Energy functional requires at least 4 components: [eta, rho, e, v1, v2, ...]");
-   real_t energy = u[2];
-   for (int i=3; i<u.Size(); i++) { energy += u[i]*u[i]*0.5; }
-   return u[0]*u[1]*energy;
-}
-inline void energy_df(const Vector &u, Vector &grad_u)
-{
-   MFEM_ASSERT(u.Size() > 3,
-               "energy_df: Energy functional requires at least 4 components: [eta, rho, e, v1, v2, ...]");
-   grad_u.SetSize(u.Size()); grad_u = 0.0;
-   real_t potential = u[2];
-   real_t kinetic_energy = 0.0;
-   for (int i=3; i<u.Size(); i++) { kinetic_energy += u[i]*u[i]*0.5; }
-   real_t energy = potential + kinetic_energy;
-   real_t mass = u[0]*u[1];
-   grad_u[0] = u[1]*energy;
-   grad_u[1] = u[0]*energy;
-   grad_u[2] = u[0]*u[1];
-   for (int i=3; i<u.Size(); i++)
-   {
-      grad_u[i] = mass*u[i];
-   }
-}
-
-/// @brief int eta * rho * v[comp] dx
-inline real_t momentum_f(const Vector &u, const int comp)
-{
-   MFEM_ASSERT(u.Size() > 3,
-               "momentum_f: Momentum functional requires at least 4 components: [eta, rho, e, v1, v2, ...]");
-   return u[0]*u[1]*u[3+comp];
-}
-inline void momentum_df(const Vector &u, Vector &grad_u, const int comp)
-{
-   MFEM_ASSERT(u.Size() > 3,
-               "momentum_df: Momentum functional requires at least 4 components: [eta, rho, e, v1, v2, ...]");
-   grad_u.SetSize(u.Size()); grad_u = 0.0;
-   grad_u[0] = u[1]*u[3+comp];
-   grad_u[1] = u[0]*u[3+comp];
-   grad_u[3+comp] = u[0]*u[1];
-}
-
-void remap_functionals(const int optType, const int dim,
-                       std::vector<std::function<real_t(const Vector &)>> &f,
-                       std::vector<std::function<void(const Vector &, Vector &)>> &df,
-                       Array<int> &space_idx);
-
-
-} // namespace remap
 
 class MappedGridFunctionCoefficient : public GridFunctionCoefficient
 {

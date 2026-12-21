@@ -121,7 +121,6 @@ TwoStagePressureRemap::TwoStagePressureRemap(
    , per_mat(3*size_qf + num_vel*size_v1)
    , iv(3*num_materials)
    , ie(iv + num_vel)
-   , fes({&pfes_v_scalar_})
 { }
 
 void TwoStagePressureRemap::Solve(const Vector &x_min, const Vector &x_max,
@@ -241,47 +240,59 @@ void TwoStagePressureRemap::Solve(const Vector &x_min, const Vector &x_max,
    const int obj_id = prob.RegisterResponse(ResponseRole::Objective(),
                                             all_fields, &obj);
 
-   std::vector<std::unique_ptr<ComposedFunctional>> laws;
+   std::vector<std::unique_ptr<IntegralFunctionalBase>> laws;
    Array<int> funcs1({obj_id}), funcs2({obj_id});
-   Array<int> space_idx({-1, -1, -1});
-   for (int d = 0; d < num_vel; d++) { space_idx.Append(0); }
-   // int f(eta_k, rho_k, u, v) dx = target, where u is p_k or e_k
-   auto add = [&](std::function<real_t(const Vector &)> f,
-                  std::function<void(const Vector &, Vector &)> df,
-                  int k, int u, real_t target, Array<int> &stage)
+   // int f(eta_k, rho_k, ...) dx = target on fields ids
+   auto add = [&](IntegralFunctionalBase *f, const Array<int> &ids, real_t target,
+                  Array<int> &stage)
    {
-      Array<int> ids({3*k, 3*k + 1, u});
-      for (int d = 0; d < num_vel; d++) { ids.Append(iv + d); }
-      laws.push_back(std::make_unique<ComposedFunctional>(f, df, qspace, fes,
-                                                          space_idx));
-      laws.back()->SetComm(comm);
-      stage.Append(prob.RegisterResponse(ResponseRole::Equality(target), ids,
-                                         laws.back().get()));
+      laws.emplace_back(f);
+      stage.Append(prob.RegisterResponse(ResponseRole::Equality(target), ids, f));
    };
    for (int k = 0; k < num_materials; k++)
    {
       const real_t gm1 = opts.gamma_minus_one[k];
-      add(remap::volume_f, remap::volume_df, k, 3*k + 2, volume_0(k), funcs1);
-      add(remap::mass_f, remap::mass_df, k, 3*k + 2, mass_0(k), funcs1);
+      const int eta = 3*k, rho = 3*k + 1, p = 3*k + 2, e = ie + k;
+      add(new IntegralFunctional<Volume>(qspace), Array<int>({eta}), volume_0(k), funcs1);
+      add(new IntegralFunctional<Mass>(qspace), Array<int>({eta, rho}), mass_0(k), funcs1);
       if (!remap_v)
       {
-         add([gm1](const Vector &u) { return remap::p_potential_f(u, gm1); },
-             [gm1](const Vector &u, Vector &g) { remap::p_potential_df(u, g, gm1); },
-             k, 3*k + 2, energy_0(k), funcs1);
-         add(remap::potential_f, remap::potential_df, k, ie + k, energy_0(k),
-             funcs2);
+         add(new IntegralFunctional<PressureInternalEnergy>(
+                qspace, PressureInternalEnergy{gm1}), Array<int>({eta, p}), energy_0(k), funcs1);
+         add(new IntegralFunctional<InternalEnergy>(qspace), Array<int>({eta, rho, e}),
+             energy_0(k), funcs2);
          continue;
       }
-      add([gm1](const Vector &u) { return remap::p_energy_f(u, gm1); },
-          [gm1](const Vector &u, Vector &g) { remap::p_energy_df(u, g, gm1); },
-          k, 3*k + 2, energy_0(k), funcs1);
+      // total energy, with v as H1 inputs
+      IntegralFunctionalBase *energy_p, *energy_e;
+      if (dim == 2)
+      {
+         energy_p = new IntegralFunctional<PressureTotalEnergy<2>>(
+            qspace, PressureTotalEnergy<2> {gm1});
+         energy_e = new IntegralFunctional<TotalEnergy<2>>(qspace);
+      }
+      else
+      {
+         energy_p = new IntegralFunctional<PressureTotalEnergy<3>>(
+            qspace, PressureTotalEnergy<3> {gm1});
+         energy_e = new IntegralFunctional<TotalEnergy<3>>(qspace);
+      }
+      Array<int> ids_p({eta, rho, p}), ids_e({eta, rho, e});
       for (int d = 0; d < dim; d++)
       {
-         add([d](const Vector &u) { return remap::momentum_f(u, d); },
-             [d](const Vector &u, Vector &g) { remap::momentum_df(u, g, d); },
-             k, 3*k + 2, moment_0(k*dim + d), funcs1);
+         energy_p->SetFESpace(3 + d, pfes_v_scalar);
+         energy_e->SetFESpace(3 + d, pfes_v_scalar);
+         ids_p.Append(iv + d);
+         ids_e.Append(iv + d);
       }
-      add(remap::energy_f, remap::energy_df, k, ie + k, energy_0(k), funcs2);
+      add(energy_p, ids_p, energy_0(k), funcs1);
+      for (int d = 0; d < dim; d++)
+      {
+         auto *moment = new IntegralFunctional<DirMomentum>(qspace);
+         moment->SetFESpace(2, pfes_v_scalar);
+         add(moment, Array<int>({eta, rho, iv + d}), moment_0(k*dim + d), funcs1);
+      }
+      add(energy_e, ids_e, energy_0(k), funcs2);
    }
 
    SolveStage1(prob, funcs1, X, p_min, p_max);

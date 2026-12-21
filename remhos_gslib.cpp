@@ -307,10 +307,8 @@ void InterpolationRemap::Remap(const ParGridFunction &u_init,
    else if (opt_type == 2)
    {
       QuadratureSpace qspace_final(&pmesh_final, pfes_final.GetMaxElementOrder()+2);
-      std::vector<ParFiniteElementSpace*> fes({&pfes_final});
-      ComposedFunctional vol_func(remap::volume_f, remap::volume_df, qspace_final,
-                                  fes, Array<int>({0}));
-      vol_func.SetComm(pmesh_final.GetComm());
+      IntegralFunctional<Volume> vol_func(qspace_final);
+      vol_func.SetFESpace(0, pfes_final);
 
       MassOperator mass(pfes_final);
       OptimizationProblem prob;
@@ -491,10 +489,7 @@ void InterpolationRemap::Remap(const QuadratureFunction &u_init,
    }
    else if (opt_type == 2)
    {
-      std::vector<ParFiniteElementSpace*> fes({});
-      ComposedFunctional vol_func(remap::volume_f, remap::volume_df, qspace_final,
-                                  fes, Array<int>({-1}));
-      vol_func.SetComm(pmesh_final.GetComm());
+      IntegralFunctional<Volume> vol_func(qspace_final);
 
       MassOperator mass(qspace_final);
       OptimizationProblem prob;
@@ -666,10 +661,8 @@ void InterpolationRemap::Remap(std::function<real_t(const Vector &)> func,
    else if (opt_type == 2)
    {
       QuadratureSpace qspace_final(&pmesh_final, pfes_final.GetMaxElementOrder()+2);
-      std::vector<ParFiniteElementSpace*> fes({&pfes_final});
-      ComposedFunctional vol_func(remap::volume_f, remap::volume_df, qspace_final,
-                                  fes, Array<int>({0}));
-      vol_func.SetComm(pmesh_final.GetComm());
+      IntegralFunctional<Volume> vol_func(qspace_final);
+      vol_func.SetFESpace(0, pfes_final);
 
       MassOperator mass_op(pfes_final);
       OptimizationProblem prob;
@@ -1517,9 +1510,6 @@ void InterpolationRemap::RemapHydro(const Vector &ind_rho_e_v_0,
    }
    else if (opt_type == 2)
    {
-      std::vector<ParFiniteElementSpace*> fes({&pfes_v_scalar_final});
-
-      Array<int> space_idx({-1, -1, -1});
       Array<int> offsets({0,
                           qspace_final.GetSize(),
                           qspace_final.GetSize(),
@@ -1531,7 +1521,6 @@ void InterpolationRemap::RemapHydro(const Vector &ind_rho_e_v_0,
       {
          for (int i=0; i<dim; i++)
          {
-            space_idx.Append(0);
             offsets.Append(pfes_v_scalar_final.GetTrueVSize());
             // // Bound constraint for v
             b_offsets.Append(pfes_v_scalar_final.GetTrueVSize());
@@ -1602,39 +1591,40 @@ void InterpolationRemap::RemapHydro(const Vector &ind_rho_e_v_0,
       obj.SetShift(x_target);
       prob.RegisterResponse(ResponseRole::Objective(), all_fields, &obj);
 
-      // Constraints
-      std::vector<std::unique_ptr<ComposedFunctional>> funcs(3 + remap_v*dim);
-      Array<real_t> targets(funcs.size());
-      funcs[0] = std::make_unique<ComposedFunctional>(
-                    remap::volume_f, remap::volume_df, qspace_final, fes, space_idx);
-      targets[0] = volume_0;
-      funcs[1] = std::make_unique<ComposedFunctional>(
-                    remap::mass_f, remap::mass_df, qspace_final, fes, space_idx);
-      targets[1] = mass_0;
+      // Constraints: int f(eta, rho, e, v) dx = target
+      const int iv = 3;
+      std::vector<std::unique_ptr<IntegralFunctionalBase>> funcs;
+      Array<real_t> targets;
+      std::vector<Array<int>> ids;
+      funcs.emplace_back(new IntegralFunctional<Volume>(qspace_final));
+      targets.Append(volume_0); ids.push_back(Array<int>({0}));
+      funcs.emplace_back(new IntegralFunctional<mfem::Mass>(qspace_final));
+      targets.Append(mass_0); ids.push_back(Array<int>({0, 1}));
       if (!remap_v) // use potential
       {
-         funcs[2] = std::make_unique<ComposedFunctional>(
-                       remap::potential_f, remap::potential_df, qspace_final, fes, space_idx);
-         targets[2] = energy_0;
+         funcs.emplace_back(new IntegralFunctional<InternalEnergy>(qspace_final));
+         targets.Append(energy_0); ids.push_back(Array<int>({0, 1, 2}));
       }
       else
       {
-         for (int i=0; i<dim; i++)
+         if (dim == 2) { funcs.emplace_back(new IntegralFunctional<TotalEnergy<2>>(qspace_final)); }
+         else { funcs.emplace_back(new IntegralFunctional<TotalEnergy<3>>(qspace_final)); }
+         targets.Append(tot_en_0); ids.push_back(Array<int>({0, 1, 2}));
+         for (int d=0; d<dim; d++)
          {
-            funcs[3+i] = std::make_unique<ComposedFunctional>(
-            [i](const Vector &x) { return remap::momentum_f(x, i); },
-            [i](const Vector &x, Vector &g) { remap::momentum_df(x, g, i); },
-            qspace_final, fes, space_idx);
-            targets[3+i] = moment_0[i];
+            funcs.back()->SetFESpace(3 + d, pfes_v_scalar_final);
+            ids.back().Append(iv + d);
          }
-         funcs[2] = std::make_unique<ComposedFunctional>(
-                       remap::energy_f, remap::energy_df, qspace_final, fes, space_idx);
-         targets[2] = tot_en_0;
+         for (int d=0; d<dim; d++)
+         {
+            funcs.emplace_back(new IntegralFunctional<DirMomentum>(qspace_final));
+            funcs.back()->SetFESpace(2, pfes_v_scalar_final);
+            targets.Append(moment_0[d]); ids.push_back(Array<int>({0, 1, iv + d}));
+         }
       }
       for (int i=0; i<(int)funcs.size(); i++)
       {
-         funcs[i]->SetComm(pmesh_final.GetComm());
-         prob.RegisterResponse(ResponseRole::Equality(targets[i]), all_fields,
+         prob.RegisterResponse(ResponseRole::Equality(targets[i]), ids[i],
                                funcs[i].get());
       }
       prob.Finalize();

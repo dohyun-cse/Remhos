@@ -8,49 +8,6 @@
 namespace mfem
 {
 
-namespace remap
-{
-/// @brief Conservation functionals in the (eta, rho, p, v) variables, i.e. with
-/// the specific internal energy e replaced by the pressure p = gm1*rho*e.
-/// The pointwise argument is u = [eta, rho, p, v_1, ..., v_dim].
-///
-/// These mirror remap::potential_f / remap::energy_f via eta*rho*e = eta*p/gm1;
-/// the internal energy becomes bilinear in (eta, p) instead of trilinear.
-
-/// @brief int eta * p / gm1 dx  (internal energy)
-inline real_t p_potential_f(const Vector &u, real_t gm1)
-{ return u[0]*u[2] / gm1; }
-inline void p_potential_df(const Vector &u, Vector &grad_u, real_t gm1)
-{
-   grad_u.SetSize(u.Size()); grad_u = 0.0;
-   grad_u[0] = u[2] / gm1;
-   grad_u[2] = u[0] / gm1;
-}
-
-/// @brief int eta * p + 0.5 * eta * rho * |v|^2 dx  (total energy)
-inline real_t p_energy_f(const Vector &u, real_t gm1)
-{
-   MFEM_ASSERT(u.Size() > 3,
-               "p_energy_f requires at least 4 components: [eta, rho, p, v1, ...]");
-   real_t kinetic = 0.0;
-   for (int i = 3; i < u.Size(); i++) { kinetic += u[i]*u[i]*0.5; }
-   return u[0]*u[2]/gm1 + u[0]*u[1]*kinetic;
-}
-inline void p_energy_df(const Vector &u, Vector &grad_u, real_t gm1)
-{
-   MFEM_ASSERT(u.Size() > 3,
-               "p_energy_df requires at least 4 components: [eta, rho, p, v1, ...]");
-   grad_u.SetSize(u.Size()); grad_u = 0.0;
-   real_t kinetic = 0.0;
-   for (int i = 3; i < u.Size(); i++) { kinetic += u[i]*u[i]*0.5; }
-   grad_u[0] = u[2]/gm1 + u[1]*kinetic;
-   grad_u[1] = u[0]*kinetic;
-   grad_u[2] = u[0]/gm1;
-   const real_t mass = u[0]*u[1];
-   for (int i = 3; i < u.Size(); i++) { grad_u[i] = mass*u[i]; }
-}
-} // namespace remap
-
 /// @brief Report of the stage-2 energy box construction.
 struct EnergyBoxReport
 {
@@ -173,7 +130,6 @@ private:
    // 2 the trailing ones, so each is a contiguous part of the state.
    // (eta_k, rho_k, p_k) = 3k, 3k+1, 3k+2; v_d = iv + d; e_k = ie + k
    const int iv, ie;
-   std::vector<ParFiniteElementSpace*> fes;
 
    /// Stage 1: project (eta, rho, p, v), the leading fields of @a X.
    void SolveStage1(const OptimizationProblem &prob, const Array<int> &funcs,
